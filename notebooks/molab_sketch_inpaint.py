@@ -31,14 +31,16 @@ def _():
         # kesu · erase and redraw, on molab
 
         The drawing model (`sketch.pt`, 54M) is fine-tuned to draw what is missing from a drawing: the strokes that
-        stay come first, then a mark, then the strokes to draw. It learns from Quick, Draw! (Google, CC BY 4.0) with a
-        part erased, or with a second drawing added and the caption "<first> with <second>" (`inpaint.py`).
+        stay come first, then a mark, the place to draw in, and the strokes to draw (`inpaint.py`). It learns from drawings
+        that `sketch.pt` makes itself, which keep its style, and from Quick, Draw! (Google, CC BY 4.0), with a part erased
+        or a second drawing added.
 
         1. clone `monex00/kesu` at a branch, fetch `sketch.pt` and the text tower from the release;
-        2. the drawings: the first recognized drawings of each of the 345 categories, and their vectors (SigLIP 2);
+        2. the drawings: Quick, Draw!'s first recognized drawings of each of its 345 categories, as many by `sketch.pt`
+           (`tools/selfdraw.py`), and their vectors (SigLIP 2);
         3. fine-tune, checkpoints to a private Hugging Face repo;
-        4. try it: a pad to draw on, rub strokes out and have a model draw what is missing (works before training too,
-           with `sketch.pt`, which only continues what it sees);
+        4. try it: a pad to draw on, rub strokes out or mark a place, and have a model draw there (works before training
+           too, with `sketch.pt`, which only continues what it sees);
         5. held-out drawings with a part erased, redrawn by both models.
 
         The Hugging Face token comes from the `HF_TOKEN` environment variable or the password field below; it is never
@@ -52,12 +54,13 @@ def _():
 def _():
     import os
     import shutil
+    import signal
     import subprocess
     import sys
     import time
     import urllib.request
     from pathlib import Path
-    return Path, os, shutil, subprocess, sys, time, urllib
+    return Path, os, shutil, signal, subprocess, sys, time, urllib
 
 
 @app.cell
@@ -114,39 +117,46 @@ def _(REPO, hf_token, mo, urllib):
 
 @app.cell
 def _(mo):
-    per = mo.ui.number(start=10, stop=5000, value=500, label="drawings a category")
+    per = mo.ui.number(start=10, stop=5000, value=500, label="Quick, Draw! drawings a category")
+    own = mo.ui.number(start=10, stop=5000, value=150, label="drawings by sketch.pt a category")
     data_button = mo.ui.switch(label="get the drawings")
-    mo.vstack([mo.md("**The drawings.** Fetched from the private data repo if they are there; otherwise read from Quick, Draw! "
-                     "(`tools/quickdraw.py`), seen by SigLIP 2 (`inpaint.py vectors`) and uploaded. Turn the switch on, then run "
-                     "the cell below if it does not start by itself."), mo.hstack([per, data_button])])
-    return data_button, per
+    mo.vstack([mo.md("**The drawings.** Each set is fetched from the private data repo if it is there; otherwise it is made, seen by "
+                     "SigLIP 2 (`inpaint.py vectors`) and uploaded. Turn the switch on, then run the cell below if it does not start "
+                     "by itself."), mo.hstack([per, own, data_button])])
+    return data_button, own, per
 
 
 @app.cell
-def _(DATA, REPO, data_button, hf_api, hf_hub_download, hf_token, mo, per, shutil, subprocess, sys):
+def _(DATA, REPO, data_button, hf_api, hf_hub_download, hf_token, mo, own, per, shutil, subprocess, sys):
     mo.stop(not data_button.value)
-    FILE = "data/quickdraw.sketch.parquet"
-    _names = {FILE: f"quickdraw/{per.value}/quickdraw.sketch.parquet",
-              "data/quickdraw.vectors.parquet": f"quickdraw/{per.value}/quickdraw.vectors.parquet"}
-    try:
-        for _path, _file in _names.items():
-            (REPO / _path).parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy(hf_hub_download(DATA, _file, repo_type="dataset", token=hf_token()), REPO / _path)
-        _how = "fetched from the data repo"
-    except Exception:
-        subprocess.run([sys.executable, "tools/quickdraw.py", "--per", str(per.value), "--out", FILE], cwd=REPO, check=True)
-        subprocess.run([sys.executable, "inpaint.py", "vectors", "--dataset", FILE], cwd=REPO, check=True)
-        _api = hf_api()
-        for _path, _file in _names.items():
-            _api.upload_file(path_or_fileobj=str(REPO / _path), path_in_repo=_file, repo_id=DATA, repo_type="dataset")
-        _how = "read from Quick, Draw!, seen by SigLIP 2 and uploaded"
-    mo.md(f"`{FILE}`: {_how}")
-    return (FILE,)
+    hf_token()  # a missing token stops here, before the work
+    QUICK, OWN = "data/quickdraw.sketch.parquet", "data/selfdraw.sketch.parquet"
+    _done = []
+    for _file, _in_repo, _make in (
+            (QUICK, f"quickdraw/{per.value}", ["tools/quickdraw.py", "--per", str(per.value)]),
+            (OWN, f"selfdraw/{own.value}", ["tools/selfdraw.py", "--per", str(own.value)])):
+        _both = [_file, _file.replace(".sketch.", ".vectors.")]
+        try:
+            for _path in _both:
+                (REPO / _path).parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy(hf_hub_download(DATA, f"{_in_repo}/{_path[5:]}", repo_type="dataset", token=hf_token()), REPO / _path)
+            _done.append(f"`{_file}`: fetched from the data repo")
+        except Exception:
+            print(f"making {_file}", flush=True)
+            subprocess.run([sys.executable, *_make, "--out", _file], cwd=REPO, check=True)
+            subprocess.run([sys.executable, "inpaint.py", "vectors", "--dataset", _file], cwd=REPO, check=True)
+            for _path in _both:
+                hf_api().upload_file(path_or_fileobj=str(REPO / _path), path_in_repo=f"{_in_repo}/{_path[5:]}", repo_id=DATA,
+                                     repo_type="dataset")
+            _done.append(f"`{_file}`: made, seen by SigLIP 2 and uploaded")
+    FILE = f"{OWN}:10,{QUICK}"  # a drawing by sketch.pt counts as ten: about two thirds of what the model sees
+    mo.md("  \n".join(_done))
+    return FILE, OWN, QUICK
 
 
 @app.cell
 def _(mo):
-    run_name = mo.ui.text(value="inpaint_qd", label="run")
+    run_name = mo.ui.text(value="inpaint_v2", label="run")
     steps = mo.ui.number(start=10, stop=100_000, value=3000, label="steps")
     lr_scale = mo.ui.number(start=0.01, stop=1.0, step=0.01, value=0.1, label="learning rate x")
     upload_every = mo.ui.number(start=1, stop=120, value=10, label="upload every (minutes)")
@@ -158,7 +168,7 @@ def _(mo):
 
 
 @app.cell
-def _(CHECKPOINTS, DEVICE, FILE, REPO, hf_api, lr_scale, mo, run_name, steps, subprocess, sys, time, train_button, upload_every):
+def _(CHECKPOINTS, DEVICE, FILE, REPO, hf_api, lr_scale, mo, os, run_name, signal, steps, subprocess, sys, time, train_button, upload_every):
     mo.stop(not train_button.value)
     _out = f"out/{run_name.value}"
     _k = lr_scale.value
@@ -177,13 +187,20 @@ def _(CHECKPOINTS, DEVICE, FILE, REPO, hf_api, lr_scale, mo, run_name, steps, su
                            commit_message=f"{run_name.value}: {'final' if final else 'progress'} at {time.strftime('%Y-%m-%d %H:%M:%S')}")
 
     with open(_log, "a") as _f:
-        _p = subprocess.Popen(_args, cwd=REPO, stdout=_f, stderr=subprocess.STDOUT)
+        _p = subprocess.Popen(_args, cwd=REPO, stdout=_f, stderr=subprocess.STDOUT, start_new_session=True,
+                              env={**os.environ, "PYTHONUNBUFFERED": "1"})
         _last = time.time()
-        while _p.poll() is None:
-            time.sleep(20)
-            if time.time() - _last > 60 * upload_every.value:
-                _upload()
-                _last = time.time()
+        try:
+            while _p.poll() is None:
+                time.sleep(20)
+                _steps = [_l for _l in _log.read_text(errors="replace").splitlines() if _l.startswith("step ")]
+                mo.output.replace(mo.md(f"`{_steps[-1]}`" if _steps else "starting"))
+                if time.time() - _last > 60 * upload_every.value:
+                    _upload()
+                    _last = time.time()
+        finally:  # stopping the cell stops the training and its loaders; the next run resumes from last.pt
+            if _p.poll() is None:
+                os.killpg(_p.pid, signal.SIGTERM)
     _upload(final=True)
     mo.md(f"run `{run_name.value}` ended with code {_p.returncode}; the last lines of its log:\n\n```\n"
           + "\n".join(_log.read_text(errors="replace").splitlines()[-12:]) + "\n```")
@@ -194,7 +211,8 @@ def _(CHECKPOINTS, DEVICE, FILE, REPO, hf_api, lr_scale, mo, run_name, steps, su
 def _(mo):
     pad_button = mo.ui.switch(label="open the pad", value=True)
     mo.vstack([mo.md("**Try it.** Draw, or write what you want and press *draw* on the empty pad. With the *eraser* touch the strokes to "
-                     "take away, then press *draw* again: the new ink is pink. To add something, change the words (`cat with hat`). "
+                     "take away, then press *draw* again: the new ink is pink. To add something, press *where*, drag a box, and write "
+                     "only the new thing (`hat`). "
                      "Run the cell below again after training: the new model joins the list."), pad_button])
     return (pad_button,)
 
@@ -235,24 +253,25 @@ def _(mo):
 
 
 @app.cell
-def _(CHECKPOINTS, FILE, I, MODELS, P, REPO, hf_api, mo, run_name, show_button):
+def _(CHECKPOINTS, I, MODELS, OWN, P, QUICK, REPO, hf_api, mo, run_name, show_button):
     mo.stop(not show_button.value)
     import matplotlib.pyplot as plt
     import numpy as np
-    from strokes import StrokeFile, held_out
+    from strokes import StrokeFile, held_out, to_points, to_strokes
 
-    _f = StrokeFile(str(REPO / FILE))
     _rows = []
-    for _j in np.random.default_rng(0).permutation(np.flatnonzero(held_out(_f, 50))):
-        _split = I.cut(P.centred(_f.strokes(int(_j))), np.random.default_rng(int(_j)), tail=0)
-        if _split:
-            _rows.append((_f.tables["label"][_f.cols["label"][_j]], *_split))
-        if len(_rows) == 10:
-            break
+    for _file in (OWN, QUICK):
+        _f = StrokeFile(str(REPO / _file))
+        _ids = np.random.default_rng(0).permutation(np.flatnonzero(held_out(_f, 50)))
+        _all = [(_f.tables["label"][_f.cols["label"][_j]], to_strokes(P.centred(_f.strokes(int(_j)))), int(_j)) for _j in _ids[:40]]
+        _cuts = [(_l, *_split, f"{_l}: the part erased") for _l, _s, _j in _all
+                 if (_split := I.cut(to_points(_s), np.random.default_rng(_j), tail=0))]
+        _rows += _cuts[:5] + [(_b[0], _a[1], I.set_on(_a[1], _b[1], np.random.default_rng(_b[2])), f"{_a[0]}, {_b[0]} to add")
+                              for _a, _b in zip(_all[20:23], _all[23:26])]
     _fig, _axes = plt.subplots(len(_rows), 1 + len(MODELS), figsize=(2.8 * (1 + len(MODELS)), 2.6 * len(_rows)), squeeze=False)
-    for _line, (_label, _kept, _gone) in zip(_axes, _rows):
-        _drawn = [(f"{_label}: the part erased", _gone, "#bbbbbb")]
-        _drawn += [(_name, I.redraw(_m, _ds, _kept, _label, seed=1, mark=_mark), "#d6336c") for _name, (_m, _ds, _mark) in MODELS.items()]
+    for _line, (_label, _kept, _gone, _what) in zip(_axes, _rows):
+        _drawn = [(_what, _gone, "#bbbbbb")]
+        _drawn += [(_name, I.redraw(_m, _ds, _kept, _label, I.around(_gone, 0.04), seed=1, mark=_mark), "#d6336c") for _name, (_m, _ds, _mark) in MODELS.items()]
         for _ax, (_title, _ink, _color) in zip(_line, _drawn):
             for _strokes, _c in ((_kept, "k"), (_ink, _color)):
                 for _s in _strokes:

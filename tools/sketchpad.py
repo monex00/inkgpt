@@ -1,7 +1,7 @@
 """A pad to try the drawing models in a notebook: draw or ask for a drawing, rub out strokes, and have a model draw
-what is missing, or what the words ask for.
+what is missing, or what the words ask for in the place marked for it.
 
-    pad = Pad({"sketch.pt": (model, dataset, False), "inpaint": (model, dataset, True)})   # True: it knows the mark
+    pad = Pad({"sketch.pt": (model, dataset, False), "inpaint": (model, dataset, True)})   # True: it knows marks and holes
 """
 import os
 import sys
@@ -12,7 +12,7 @@ import numpy as np
 import traitlets
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from inpaint import redraw
+from inpaint import around, redraw
 from strokes import corners
 
 SIDE = 480  # the pad's side in pixels; a drawing asked from nothing fills 70% of it
@@ -27,11 +27,11 @@ function render({ model, el }) {
   const who = add('select', {}, bar)
   for (const n of model.get('models')) add('option', {value: n, textContent: n}, who)
   who.value = model.get('models').at(-1)
-  const words = add('input', {placeholder: 'what it is: cat, or cat with hat', size: 26}, bar)
-  const go = add('button', {textContent: 'draw'}, bar), tool = add('button', {textContent: 'eraser'}, bar)
+  const words = add('input', {placeholder: 'what to draw: cat, then hat', size: 24}, bar)
+  const go = add('button', {textContent: 'draw'}, bar), tool = add('button', {textContent: 'eraser'}, bar), spot = add('button', {textContent: 'where'}, bar)
   const undo = add('button', {textContent: 'undo'}, bar), clear = add('button', {textContent: 'clear'}, bar)
   for (const b of bar.children) b.style.cssText = 'border:1px solid #bbb;border-radius:6px;padding:3px 10px;background:#fff;color:#1d1d1d'
-  let ink = [], fresh = [], gone = [], past = [], cur = null, rub = false, busy = false
+  let ink = [], fresh = [], gone = [], box = null, past = [], cur = null, rub = false, place = false, busy = false
   const cx = cv.getContext('2d')
   cx.scale(2, 2), cx.lineWidth = 2, cx.lineCap = cx.lineJoin = 'round'
   const trace = (s, color) => {
@@ -44,9 +44,10 @@ function render({ model, el }) {
     for (const s of gone) trace(s, '#eeeeee')
     for (const s of ink) trace(s, '#1d1d1d')
     for (const s of fresh) trace(s, '#d6336c')
-    if (cur && !rub) trace(cur, '#1d1d1d')
+    if (cur && !rub && !place) trace(cur, '#1d1d1d')
+    if (box) cx.setLineDash([5, 5]), cx.strokeStyle = '#d6336c', cx.strokeRect(...box[0], box[1][0] - box[0][0], box[1][1] - box[0][1]), cx.setLineDash([])
   }
-  const keep = () => past.push([ink, fresh, gone])
+  const keep = () => past.push([ink, fresh, gone, box])
   const at = e => { const r = cv.getBoundingClientRect(); return [(e.clientX - r.left) * W / r.width, (e.clientY - r.top) * W / r.height] }
   const near = (s, [x, y]) => s.some(([a, b], i) => {
     const [c, d] = s[Math.max(0, i - 1)], L = (a - c) ** 2 + (b - d) ** 2
@@ -63,32 +64,38 @@ function render({ model, el }) {
     keep(), cur = [at(e)]
     try { cv.setPointerCapture(e.pointerId) } catch {}
     if (rub) erase(cur[0])
+    if (place) box = null
     paint()
   }
   cv.onpointermove = e => {
     if (!cur) return
     const p = at(e), q = cur.at(-1), n = rub ? Math.ceil(Math.hypot(p[0] - q[0], p[1] - q[1]) / 6) : 0
     for (let k = 1; k <= n; k++) erase([q[0] + (p[0] - q[0]) * k / n, q[1] + (p[1] - q[1]) * k / n])  // a fast eraser skips nothing
-    cur.push(p), paint()
+    cur.push(p)
+    if (place) box = [0, 1].map(k => [0, 1].map(d => Math[k ? 'max' : 'min'](cur[0][d], p[d])))
+    paint()
   }
   cv.onpointerup = cv.onpointercancel = () => {
-    if (cur && !rub && cur.length > 1) ink = [...ink, cur]
+    if (cur && !rub && !place && cur.length > 1) ink = [...ink, cur]
+    if (cur && place && box && Math.max(box[1][0] - box[0][0], box[1][1] - box[0][1]) < 12) box = null
     cur = null, paint()
   }
-  tool.onclick = () => { rub = !rub, tool.style.background = rub ? '#ffd8e4' : '#fff' }
-  undo.onclick = () => { if (past.length) [ink, fresh, gone] = past.pop(), paint() }
-  clear.onclick = () => { keep(), ink = [], fresh = [], gone = [], paint() }
+  const hold = (r, p) => { rub = r, place = p, tool.style.background = r ? '#ffd8e4' : '#fff', spot.style.background = p ? '#ffd8e4' : '#fff' }
+  tool.onclick = () => hold(!rub, false)
+  spot.onclick = () => hold(false, !place)
+  undo.onclick = () => { if (past.length) [ink, fresh, gone, box] = past.pop(), paint() }
+  clear.onclick = () => { keep(), ink = [], fresh = [], gone = [], box = null, paint() }
   go.onclick = () => {
     if (busy) return
     keep(), ink = [...ink, ...fresh], fresh = [], busy = true, note.textContent = 'drawing\\u2026', paint()
-    model.set('ask', {n: Date.now(), model: who.value, words: words.value, kept: ink, gone})
+    model.set('ask', {n: Date.now(), model: who.value, words: words.value, kept: ink, gone, box})
     model.save_changes()
   }
   words.onkeydown = e => { if (e.key === 'Enter') go.click() }
   model.on('change:answer', () => {
     const a = model.get('answer')
     busy = false, note.textContent = a.note, fresh = a.strokes
-    if (a.strokes.length) gone = []
+    if (a.strokes.length) gone = [], box = null
     paint()
   })
   paint()
@@ -128,8 +135,13 @@ class Pad(anywidget.AnyWidget):
     def draw(self, ask):
         model, dataset, mark = self.by_name[ask["model"]]
         kept, gone = ([np.array(s, float) for s in ask[k] if len(s) > 1] for k in ("kept", "gone"))
+        # where to draw: the place marked, or the one the erased strokes leave
+        hole = np.array(ask["box"], float) if ask.get("box") else around(gone, 4.0) if gone else None
+        if not kept:  # nothing to keep: the whole drawing, at the size of the place marked
+            gone, hole = ([hole], None) if hole is not None else ([], None)
         mid, side = frame(kept + gone)
         # a pen leaves a point every few pixels; the drawings the model learned from keep only the corners
         plain = [s[sorted(corners(s, 2 * side / 255))] for s in kept]
-        new = redraw(model, dataset, [(s - mid) / side for s in plain], ask["words"].strip(), seed=ask["n"] % 2 ** 31, mark=mark)
+        new = redraw(model, dataset, [(s - mid) / side for s in plain], ask["words"].strip(), seed=ask["n"] % 2 ** 31, mark=mark,
+                     hole=None if hole is None else (hole - mid) / side)
         return [s[:, :2] * side + mid for s in new if len(s) > 1]

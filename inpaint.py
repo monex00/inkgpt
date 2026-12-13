@@ -1,12 +1,13 @@
 """Erase part of a drawing and draw it again, or add to a drawing what a caption asks for.
 
 A drawing is one token sequence whose pen position adds up along it, so the strokes to draw go after the strokes that
-stay, in one sequence, behind a mark: the WORD token, which drawings never use. The model learns to draw what is
-missing after the mark. Training mixes three kinds of item:
+stay, in one sequence, behind a mark: the WORD token, which drawings never use. Where to draw can be said too: the
+hole, as one stroke from its top left to its bottom right corner, then a second mark. The model learns to draw what is
+missing after the last mark. Training mixes three kinds of item:
 
 - a part erased: the strokes whose centres fall in a random square, or the last few strokes, move behind the mark;
 - a thing added: a second drawing of another kind, shrunk and set on the first, goes behind the mark, and the model
-  is told "<first> with <second>";
+  is told only what the second one is;
 - a whole drawing, as before, so the model still draws from nothing.
 
     python inpaint.py vectors --dataset data/quickdraw.sketch.parquet          # the vectors the drawings are told
@@ -43,49 +44,75 @@ def cut(points, rng, tail=0.3, least=0.12, most=0.35):
     return [s for s, g in zip(strokes, gone) if not g], [s for s, g in zip(strokes, gone) if g]
 
 
-def marked(st, kept, new):
-    # one sequence: the strokes kept, the mark, the strokes to draw; merges never cross the mark
-    base = st.encode_bases([to_points(kept + new)])[0]
-    split = len(st.encode_bases([to_points(kept)])[0]) if kept else 0
-    return st.apply_merges(np.r_[base[:split], st.WORD, base[split:]].astype(np.int64))
+def around(strokes, spare=0.0):
+    # the box of some strokes as two corners, top left and bottom right; spare (a number, or one for each side) widens it
+    p = np.concatenate(strokes)
+    lo, hi = p.min(0), p.max(0)
+    return np.stack([lo, hi]) + np.array([[-1.0], [1.0]]) * spare
 
 
-def set_on(first, second, rng, least=0.25, most=0.5):
-    # the second drawing shrunk and put somewhere on the first's box (a little past its edges)
+def marked_bases(st, kept, new, hole=None):
+    # one sequence: the strokes kept, a mark, the hole and a second mark if it is given, the strokes to draw; before
+    # merges, so that none crosses a mark
+    parts = [kept, [np.asarray(hole, float)], new] if hole is not None else [kept, new]
+    base = st.encode_bases([to_points(sum(parts, []))])[0]
+    ends = [len(st.encode_bases([to_points(sum(parts[:k], []))])[0]) if sum(parts[:k], []) else 0 for k in range(1, len(parts))]
+    return np.insert(base, ends, st.WORD).astype(np.int64)
+
+
+def marked(st, kept, new, hole=None):
+    return st.apply_merges(marked_bases(st, kept, new, hole))
+
+
+def merged(st, bases):
+    # all sequences in one pass over the merges, as encode_many does: a pass costs about the same for one or for hundreds
+    out = st.apply_merges(np.concatenate([np.r_[b, st.PAD] for b in bases]).astype(np.int64))
+    return [w[:-1] for w in np.split(out, np.flatnonzero(out == st.PAD) + 1)[:-1]]
+
+
+def set_on(first, second, rng, least=0.2, most=0.6):
+    # the second drawing shrunk, squeezed a little and put somewhere on the first's box (or a little past its edges)
     a, b = np.concatenate(first), np.concatenate(second)
     lo, hi = a.min(0), a.max(0)
     k = rng.uniform(least, most) * max(np.ptp(a, 0).max(), 1e-6) / max(np.ptp(b, 0).max(), 1e-6)
-    at = lo + rng.uniform(-0.1, 1.1, 2) * (hi - lo)
+    k = k * np.exp(rng.uniform(-0.3, 0.3, 2))
+    at = lo + rng.uniform(-0.2, 1.2, 2) * (hi - lo)
     mid = (b.min(0) + b.max(0)) / 2
     return [(s - mid) * k + at for s in second]
 
 
 class InpaintDataset(P.PenDataset):
-    plain, add = 0.15, 0.25
+    plain, add, hole = 0.15, 0.35, 0.85
 
     def batch(self, indices):
-        items = [self.item(np.random.default_rng([self.seed, int(i)])) for i in indices]
-        return tuple(torch.stack(t) for t in zip(*items))
+        plans = [self.plan(np.random.default_rng([self.seed, int(i)])) for i in indices]
+        tokens = merged(self.stroke_tok, [base for base, *_ in plans])
+        return tuple(torch.stack(t) for t in zip(*[self.item(t, *rest) for t, (_, *rest) in zip(tokens, plans)]))
 
-    def item(self, rng):
+    def plan(self, rng):
         chosen, words, rng = self.draw(rng)
-        chosen, points, st, block = chosen[:1], words[0], self.stroke_tok, self.cfg.max_seq_length
+        chosen, points, st = chosen[:1], words[0], self.stroke_tok
+        where = lambda new: around(new, rng.uniform(0.01, 0.08, (2, 2))) if rng.random() < self.hole else None
         roll = rng.random()
         if roll < self.add:
-            i = int(chosen[0])
-            other = self.indices[rng.integers(len(self.indices))]
-            if self.bank_texts[other] != self.bank_texts[i]:
+            mine = next(g for g in self.groups if self.source_ids[g[0]] == self.source_ids[chosen[0]])
+            other = mine[rng.integers(len(mine))]
+            if self.bank_texts[other] != self.bank_texts[chosen[0]]:
                 first = to_strokes(points)
                 second = set_on(first, to_strokes(self.bank_points[other]), rng)
-                tokens = marked(st, first, second)
-                if len(tokens) <= block - 2:
-                    told = f"{self.bank_texts[i]} with {self.bank_texts[other]}"
-                    return self.make_item(tokens, self.encode_text(told), int(self.source_ids[i]))
+                return marked_bases(st, first, second, where(second)), to_points(second), [other], rng
         split = None if roll >= 1 - self.plain else cut(points, rng)
-        tokens = marked(st, *split) if split else st.apply_merges(st.encode_bases([points])[0])
-        if len(tokens) > block - 2:
-            tokens = st.apply_merges(st.encode_bases([points])[0])
-        return self.make_item(*self.join(chosen, [tokens], [points], rng))
+        return marked_bases(st, *split, where(split[1])) if split else st.encode_bases([points])[0], points, chosen, rng
+
+    def item(self, tokens, points, told, rng):
+        # told: the drawing whose words the model hears, the whole one for a part of it, or the one added
+        if len(tokens) > self.cfg.max_seq_length - 2:
+            tokens = self.stroke_tok.encode_many([self.bank_points[told[0]]])[0]
+        x, context, y, source = self.make_item(*self.join(told, [tokens], [points], rng))
+        marks = torch.nonzero(x == self.stroke_tok.WORD)
+        if len(marks):
+            y[:int(marks[-1])] = P.IGNORE_INDEX  # only the strokes to draw are learned, not the ones given
+        return x, context, y, source
 
 
 def inpainting(dataset):
@@ -96,11 +123,12 @@ def inpainting(dataset):
 
 
 @torch.no_grad()
-def redraw(model, dataset, kept, text, temperature=0.6, guidance=2.0, seed=0, source="", mark=True):
-    # the strokes the model draws behind the mark, after the strokes kept (in the frame of the whole drawing);
-    # without the mark it only continues the drawing, which is all the released model can do
+def redraw(model, dataset, kept, text, hole=None, temperature=0.6, guidance=2.0, seed=0, source="", mark=True):
+    # the strokes the model draws behind the mark, after the strokes kept (in the frame of the whole drawing), in the
+    # hole (two corners) if it is given; without the mark it only continues the drawing, which is all the released model
+    # can do
     st, device = dataset.stroke_tok, next(model.parameters()).device
-    pre = marked(st, list(kept), []) if kept else np.zeros(0, np.int64)
+    pre = marked(st, list(kept), [], hole if mark else None) if kept else np.zeros(0, np.int64)
     pre = pre if mark else pre[pre != st.WORD]
     seq = torch.tensor([[st.BOS, *pre]], device=device)
     out = model.generate(seq, torch.from_numpy(dataset.encode_text(text))[None].to(device), dataset.cfg.max_seq_length - 1 - seq.shape[1],
@@ -109,8 +137,8 @@ def redraw(model, dataset, kept, text, temperature=0.6, guidance=2.0, seed=0, so
                          blank=torch.from_numpy(dataset.encode_text(""))[None].to(device),
                          generator=torch.Generator(device).manual_seed(seed))
     new = st.before_end(out[0, seq.shape[1]:].cpu().numpy())
-    tokens = np.r_[pre, new]
-    return to_strokes(st.decode_word(tokens[tokens < st.PAD]))[len(kept):]
+    strokes = lambda tokens: to_strokes(st.decode_word(tokens[tokens < st.PAD]))
+    return strokes(np.r_[pre, new])[len(strokes(pre)):]
 
 
 def text_tower(path):
@@ -136,6 +164,8 @@ def finetune(init, data_overrides, train_cfg):
 
     def datasets(cfg, merges=None, sources=None):
         train, test, st = make(cfg, merges or ckpt["merges"], sources or ckpt["sources"])
+        for part in (p for rows in getattr(train.told, "columns", {}).values() for p in rows.parts):
+            part.group, part.block = len(part), (0, np.asarray(part))  # in memory: random rows are slow to read from the file
         return inpainting(train), inpainting(test), st
 
     def started(cfg):
@@ -185,8 +215,12 @@ def vectors_command(args):
         sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "tools"))
         from guidance import picture
         full = vectors.Siglip()
-        image = np.concatenate([full.images(np.stack([picture(f.strokes(j)) for j in range(k, min(k + 512, len(f)))])).astype(np.float32)
-                                for k in range(0, len(f), 512)])
+        image = []
+        for k in range(0, len(f), 512):
+            image.append(full.images(np.stack([picture(f.strokes(j)) for j in range(k, min(k + 512, len(f)))])).astype(np.float32))
+            if k // 512 % 20 == 0:
+                print(f"{k + len(image[-1]):,}/{len(f):,} pictures seen", flush=True)
+        image = np.concatenate(image)
     write_vectors(args.dataset, label, image)
     print(f"wrote {'caption' if args.text_only else 'picture'} and caption vectors of {len(f):,} drawings beside {args.dataset}")
 
