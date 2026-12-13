@@ -33,7 +33,7 @@ def _():
         The drawing model (`sketch.pt`, 54M) is fine-tuned to draw what is missing from a drawing: the strokes that
         stay come first, then a mark, the place to draw in, and the strokes to draw (`inpaint.py`). It learns from drawings
         that `sketch.pt` makes itself, which keep its style, and from Quick, Draw! (Google, CC BY 4.0), with a part erased
-        or a second drawing added.
+        or a second drawing added, alone or in a scene of two or three things.
 
         1. clone `monex00/kesu` at a branch, fetch `sketch.pt` and the text tower from the release;
         2. the drawings: Quick, Draw!'s first recognized drawings of each of its 345 categories, as many by `sketch.pt`
@@ -156,8 +156,8 @@ def _(DATA, REPO, data_button, hf_api, hf_hub_download, hf_token, mo, own, per, 
 
 @app.cell
 def _(mo):
-    run_name = mo.ui.text(value="inpaint_v2", label="run")
-    steps = mo.ui.number(start=10, stop=100_000, value=3000, label="steps")
+    run_name = mo.ui.text(value="inpaint_v3", label="run")
+    steps = mo.ui.number(start=10, stop=100_000, value=4000, label="steps")
     lr_scale = mo.ui.number(start=0.01, stop=1.0, step=0.01, value=0.1, label="learning rate x")
     upload_every = mo.ui.number(start=1, stop=120, value=10, label="upload every (minutes)")
     train_button = mo.ui.switch(label="train")
@@ -226,16 +226,17 @@ def _(CHECKPOINTS, DEVICE, REPO, hf_hub_download, hf_token, mo, pad_button, run_
     from sketchpad import Pad
 
     I.text_tower(str(REPO / "out/release/siglip-text.npz"))
-    _tuned = REPO / f"out/{run_name.value}/best.pt"
-    if not _tuned.exists():
-        try:
-            _got = hf_hub_download(CHECKPOINTS, f"{run_name.value}/best.pt", token=hf_token())
-            _tuned.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy(_got, _tuned)
-        except Exception:
-            pass  # not trained yet
     MODELS = {}
-    for _name, _path, _mark in (("sketch.pt", REPO / "out/release/sketch.pt", False), (run_name.value, _tuned, True)):
+    for _name in ("sketch.pt", "inpaint_v2", run_name.value):
+        _mark = _name != "sketch.pt"
+        _path = REPO / (f"out/{_name}/best.pt" if _mark else "out/release/sketch.pt")
+        if not _path.exists():
+            try:
+                _got = hf_hub_download(CHECKPOINTS, f"{_name}/best.pt", token=hf_token())
+                _path.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy(_got, _path)
+            except Exception:
+                pass  # not trained yet
         if _path.exists():
             _model, _ds, _, _ = P.load_for_sampling(str(_path), DEVICE)
             MODELS[_name] = (_model.eval(), _ds, _mark)
@@ -266,7 +267,13 @@ def _(CHECKPOINTS, I, MODELS, OWN, P, QUICK, REPO, hf_api, mo, run_name, show_bu
         _all = [(_f.tables["label"][_f.cols["label"][_j]], to_strokes(P.centred(_f.strokes(int(_j)))), int(_j)) for _j in _ids[:40]]
         _cuts = [(_l, *_split, f"{_l}: the part erased") for _l, _s, _j in _all
                  if (_split := I.cut(to_points(_s), np.random.default_rng(_j), tail=0))]
-        _rows += _cuts[:5] + [(_b[0], _a[1], I.set_on(_a[1], _b[1], np.random.default_rng(_b[2])), f"{_a[0]}, {_b[0]} to add")
+        _scenes = []
+        for (_l, _kept, _gone, _), (_, _s, _j) in zip(_cuts[5:8], _all[30:33]):
+            _other = I.beside(_kept + _gone, _s, np.random.default_rng(_j), least=0.7, most=1.4)
+            _box = I.around(_kept + _gone + _other)
+            _fit = lambda strokes, box=_box: [(s - box.mean(0)) / np.ptp(box, 0).max() for s in strokes]
+            _scenes.append((_l, _fit(_other + _kept), _fit(_gone), f"{_l}: the part erased, in a scene"))
+        _rows += _cuts[:5] + _scenes + [(_b[0], _a[1], I.set_on(_a[1], _b[1], np.random.default_rng(_b[2])), f"{_a[0]}, {_b[0]} to add")
                               for _a, _b in zip(_all[20:23], _all[23:26])]
     _fig, _axes = plt.subplots(len(_rows), 1 + len(MODELS), figsize=(2.8 * (1 + len(MODELS)), 2.6 * len(_rows)), squeeze=False)
     for _line, (_label, _kept, _gone, _what) in zip(_axes, _rows):

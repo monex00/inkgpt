@@ -1,7 +1,7 @@
 import numpy as np
 
 import pengpt as P
-from inpaint import around, cut, inpainting, marked, marked_bases, merged, set_on
+from inpaint import around, beside, cut, inpainting, marked, marked_bases, merged, set_on
 from strokes import save_strokes, to_points, to_strokes
 from test_sketch import SketchConfig, house
 
@@ -55,11 +55,43 @@ def test_a_thing_added_is_shrunk_onto_the_first_drawing():
     assert (put.mean(0) > -0.6).all() and (put.mean(0) < 1.6).all()
 
 
-def test_items_are_learned_after_their_last_mark_and_told_one_thing(tmp_path, monkeypatch):
-    monkeypatch.chdir(tmp_path)
+def test_a_thing_beside_the_first_hardly_covers_it():
+    first = house()
+    lo, hi = around(first)
+    side = (hi - lo).max()
+    for seed in range(40):
+        a, b = around(beside(first, [s * 3 + 5 for s in house()], np.random.default_rng(seed)))
+        assert 0.4 - 1e-9 <= (b - a).max() / side <= 2 + 1e-9
+        assert np.minimum(b - lo, hi - a).min() <= 0.05 * side + 1e-9
+
+
+def drawings(path):
     rng = np.random.default_rng(0)
     save_strokes([{"id": f"a/{i}", "label": ("cat", "dog")[i % 2], "strokes": [s + rng.normal(0, 0.01, s.shape) for s in house()]}
-                  for i in range(200)], "a.sketch.parquet")
+                  for i in range(200)], path)
+
+
+def test_a_part_erased_in_a_scene_leaves_the_other_things_whole(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    drawings("a.sketch.parquet")
+    cfg = SketchConfig(dataset="a.sketch.parquet", vocab="a.sketch.parquet", tokens="tokens.json", n_merges=16, max_seq_length=512)
+    train, _, st = P.create_datasets(cfg)
+    train = inpainting(train)
+    train.plain, train.add, train.hole, train.scene = 0, 0, 0, 1
+    n, counts = len(house()), set()
+    for seed in range(30):
+        base, new, told, _ = train.plan(np.random.default_rng(seed))
+        mark = int(np.flatnonzero(base == st.WORD)[0])
+        kept, whole = (to_strokes(st.decode_word(t, smooth=False)) for t in (base[:mark], np.delete(base, mark)))
+        assert len(to_strokes(new)) < n and len(whole) % n == 0 and len(whole) - len(kept) == len(to_strokes(new))
+        assert abs(np.ptp(around(whole), 0).max() - 1) < 4 * st.grid  # the scene is as large as one drawing
+        counts.add(len(whole) // n)
+    assert counts == {2, 3}
+
+
+def test_items_are_learned_after_their_last_mark_and_told_one_thing(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    drawings("a.sketch.parquet")
     cfg = SketchConfig(dataset="a.sketch.parquet", vocab="a.sketch.parquet", tokens="tokens.json", n_merges=16, max_seq_length=512)
     train, test, st = P.create_datasets(cfg)
     train = inpainting(train)

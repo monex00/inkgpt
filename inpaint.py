@@ -10,6 +10,8 @@ missing after the last mark. Training mixes three kinds of item:
   is told only what the second one is;
 - a whole drawing, as before, so the model still draws from nothing.
 
+In half of the first two kinds the drawing is one of two or three things in a scene, drawn before or after it.
+
     python inpaint.py vectors --dataset data/quickdraw.sketch.parquet          # the vectors the drawings are told
     python inpaint.py train --init out/release/sketch.pt --dataset data/quickdraw.sketch.parquet --out_dir out/inpaint
 """
@@ -81,8 +83,18 @@ def set_on(first, second, rng, least=0.2, most=0.6):
     return [(s - mid) * k + at for s in second]
 
 
+def beside(first, second, rng, least=0.4, most=2.0):
+    # the second drawing next to the first, more often at its left or right than above or below it, smaller or larger
+    a, b = np.concatenate(first), np.concatenate(second)
+    lo, hi, side = a.min(0), a.max(0), max(np.ptp(a, 0).max(), 1e-6)
+    k = np.exp(rng.uniform(np.log(least), np.log(most))) * side / max(np.ptp(b, 0).max(), 1e-6)
+    at, d, way = lo + rng.uniform(0, 1, 2) * (hi - lo), int(rng.random() < 0.3), rng.choice([-1, 1])
+    at[d] = (lo if way < 0 else hi)[d] + way * (k * np.ptp(b, 0)[d] / 2 + rng.uniform(-0.05, 0.4) * side)
+    return [(s - (b.min(0) + b.max(0)) / 2) * k + at for s in second]
+
+
 class InpaintDataset(P.PenDataset):
-    plain, add, hole = 0.15, 0.35, 0.85
+    plain, add, hole, scene = 0.15, 0.35, 0.85, 0.5
 
     def batch(self, indices):
         plans = [self.plan(np.random.default_rng([self.seed, int(i)])) for i in indices]
@@ -93,16 +105,27 @@ class InpaintDataset(P.PenDataset):
         chosen, words, rng = self.draw(rng)
         chosen, points, st = chosen[:1], words[0], self.stroke_tok
         where = lambda new: around(new, rng.uniform(0.01, 0.08, (2, 2))) if rng.random() < self.hole else None
-        roll = rng.random()
+        roll, first = rng.random(), to_strokes(points)
+        split = None if self.add <= roll < self.add + self.plain else (first, []) if roll < self.add else cut(points, rng)
+        if split is None:
+            return st.encode_bases([points])[0], points, chosen, rng
+        mine = next(g for g in self.groups if self.source_ids[g[0]] == self.source_ids[chosen[0]])
+        kept, new = split
+        if rng.random() < self.scene:
+            rest = []
+            for _ in range(1 + (rng.random() < 0.3)):
+                rest.append(beside(first + sum(rest, []), to_strokes(self.bank_points[mine[rng.integers(len(mine))]]), rng))
+            box = around(first + sum(rest, []))  # the scene takes the place and the size of one drawing
+            fit = lambda strokes: [(s - box.mean(0)) / max(np.ptp(box, 0).max(), 1e-6) for s in strokes]
+            first, new, rest = fit(first), fit(new), [fit(r) for r in rest]
+            rest.insert(rng.integers(len(rest) + 1), fit(kept))
+            kept = sum(rest, [])
         if roll < self.add:
-            mine = next(g for g in self.groups if self.source_ids[g[0]] == self.source_ids[chosen[0]])
             other = mine[rng.integers(len(mine))]
-            if self.bank_texts[other] != self.bank_texts[chosen[0]]:
-                first = to_strokes(points)
-                second = set_on(first, to_strokes(self.bank_points[other]), rng)
-                return marked_bases(st, first, second, where(second)), to_points(second), [other], rng
-        split = None if roll >= 1 - self.plain else cut(points, rng)
-        return marked_bases(st, *split, where(split[1])) if split else st.encode_bases([points])[0], points, chosen, rng
+            if self.bank_texts[other] == self.bank_texts[chosen[0]]:
+                return st.encode_bases([points])[0], points, chosen, rng
+            new, chosen = set_on(first if rng.random() < 0.5 else kept, to_strokes(self.bank_points[other]), rng), [other]
+        return marked_bases(st, kept, new, where(new)), to_points(new), chosen, rng
 
     def item(self, tokens, points, told, rng):
         # told: the drawing whose words the model hears, the whole one for a part of it, or the one added
