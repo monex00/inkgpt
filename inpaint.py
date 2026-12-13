@@ -146,22 +146,38 @@ def inpainting(dataset):
 
 
 @torch.no_grad()
-def redraw(model, dataset, kept, text, hole=None, temperature=0.6, guidance=2.0, seed=0, source="", mark=True):
+def draws(model, dataset, kept, text, hole=None, temperature=0.6, guidance=2.0, seed=0, source="", mark=True, tries=1):
     # the strokes the model draws behind the mark, after the strokes kept (in the frame of the whole drawing), in the
-    # hole (two corners) if it is given; without the mark it only continues the drawing, which is all the released model
-    # can do
+    # hole (two corners) if it is given, as many times as tries in one batch, each with whether it came to an end;
+    # three in four are enough to stop, so one that runs away is not waited for; without the mark it only continues the
+    # drawing, which is all the released model can do
     st, device = dataset.stroke_tok, next(model.parameters()).device
     pre = marked(st, list(kept), [], hole if mark else None) if kept else np.zeros(0, np.int64)
     pre = pre if mark else pre[pre != st.WORD]
-    seq = torch.tensor([[st.BOS, *pre]], device=device)
-    out = model.generate(seq, torch.from_numpy(dataset.encode_text(text))[None].to(device), dataset.cfg.max_seq_length - 1 - seq.shape[1],
+    seq = torch.tensor([[st.BOS, *pre]] * tries, device=device)
+    told = lambda words: torch.from_numpy(dataset.encode_text(words))[None].to(device)
+    out = model.generate(seq, told(text).expand(tries, -1), dataset.cfg.max_seq_length - 1 - seq.shape[1],
                          temperature=temperature, end_token=st.END, pad_token=st.PAD,
-                         source=torch.tensor([P.source_id(dataset, source)], device=device), guidance=guidance,
-                         blank=torch.from_numpy(dataset.encode_text(""))[None].to(device),
-                         generator=torch.Generator(device).manual_seed(seed))
-    new = st.before_end(out[0, seq.shape[1]:].cpu().numpy())
+                         source=torch.tensor([P.source_id(dataset, source)] * tries, device=device), guidance=guidance,
+                         blank=told(""), generator=torch.Generator(device).manual_seed(seed), enough=tries - tries // 4)
     strokes = lambda tokens: to_strokes(st.decode_word(tokens[tokens < st.PAD]))
-    return strokes(np.r_[pre, new])[len(strokes(pre)):]
+    return [(strokes(np.r_[pre, st.before_end(new)])[len(strokes(pre)):], st.END in new) for new in out[:, seq.shape[1]:].cpu().numpy()]
+
+
+def filled(strokes, hole, spare=0.02):
+    # how well the box of some strokes matches the hole: the area they share over the area they cover together
+    if not strokes:
+        return 0.0
+    a, b = around(strokes, spare), np.asarray(hole, float)
+    area = lambda lo, hi: np.prod(np.maximum(hi - lo, 0.0))
+    both = area(np.maximum(a[0], b[0]), np.minimum(a[1], b[1]))
+    return both / max(area(*a) + area(*b) - both, 1e-9)
+
+
+def redraw(model, dataset, kept, text, hole=None, **how):
+    # the try that came to an end and fills the hole best: now and then one runs away in a trail of dashes
+    return max(draws(model, dataset, kept, text, hole, **how),
+               key=lambda t: (t[1], bool(t[0]) if hole is None else filled(t[0], hole)))[0]
 
 
 def text_tower(path):

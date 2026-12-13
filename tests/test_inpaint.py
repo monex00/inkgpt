@@ -1,7 +1,9 @@
 import numpy as np
+import torch
 
+import inpaint
 import pengpt as P
-from inpaint import around, beside, cut, inpainting, marked, marked_bases, merged, set_on
+from inpaint import around, beside, cut, filled, inpainting, marked, marked_bases, merged, redraw, set_on
 from strokes import save_strokes, to_points, to_strokes
 from test_sketch import SketchConfig, house
 
@@ -65,6 +67,39 @@ def test_a_thing_beside_the_first_hardly_covers_it():
         assert np.minimum(b - lo, hi - a).min() <= 0.05 * side + 1e-9
 
 
+def test_the_try_kept_came_to_an_end_and_fills_the_hole(monkeypatch):
+    s = house()
+    hole = around(s, 0.02)
+    trail = s + [np.array([[k, 0.0], [k + 0.1, 0.0]]) for k in range(2, 9)]
+    assert np.isclose(filled(s, hole), 1) and filled(trail, hole) < 0.3 and filled([], hole) == 0
+    assert filled([q + 5 for q in s], hole) == 0
+    tries = [(trail, True), (s[:1], True), (s, True), ([], True), (s, False)]
+    monkeypatch.setattr(inpaint, "draws", lambda *a, **how: tries)
+    assert redraw(None, None, [], "house", hole) is s
+    tries[:] = [([], True), (trail, False), (s, True)]
+    assert redraw(None, None, [], "house") is s  # with no hole, one that came to an end and drew something
+
+
+def test_tries_are_drawn_in_one_batch_and_split_from_the_strokes_kept():
+    st, s = tok(), house()
+    full = st.apply_merges(marked_bases(st, s[:2], s[2:], around(s[2:])))
+    first = int(np.flatnonzero(full == st.WORD)[-1]) + 1
+
+    class Model(torch.nn.Linear):
+        def generate(self, seq, context, most, source, blank, enough, **how):
+            assert enough == 3 and seq.shape == (3, first + 1) and context.shape == (3, 4) and source.shape == (3,) and blank.shape == (1, 4)
+            rest = torch.tensor([[*full[first:], st.END, st.PAD], [st.END] + [st.PAD] * (len(full) - first + 1), [*full[first:], *full[-2:]]])
+            return torch.cat([seq, rest], 1)
+
+    class Data:
+        stroke_tok, sources, cfg = st, ("",), P.DataConfig(max_seq_length=512)
+        encode_text = staticmethod(lambda text: np.zeros(4, np.float32))
+    got = inpaint.draws(Model(1, 1), Data, s[:2], "house", around(s[2:]), tries=3)
+    assert [end for _, end in got] == [True, True, False]
+    assert len(got[0][0]) == len(s) - 2 and not got[1][0]
+    assert np.allclose(got[0][0][0][0][:2], s[2][0], atol=st.grid)
+
+
 def drawings(path):
     rng = np.random.default_rng(0)
     save_strokes([{"id": f"a/{i}", "label": ("cat", "dog")[i % 2], "strokes": [s + rng.normal(0, 0.01, s.shape) for s in house()]}
@@ -104,3 +139,15 @@ def test_items_are_learned_after_their_last_mark_and_told_one_thing(tmp_path, mo
         assert (y[:last] == P.IGNORE_INDEX).all() and y[last] == x[last + 1]
     assert {train.told.tok.decode(c) for c in C} <= {"cat", "dog", ""}
     assert len(inpainting(test).batch([0])) == 4
+
+
+def test_a_batch_stops_once_enough_of_it_came_to_an_end(monkeypatch):
+    st = tok()
+    model = P.PenTransformer(P.ModelConfig(n_layer=1, n_head=2, n_embd=32, vocab_size=st.vocab_size, block_size=64, context_vocab_size=9,
+                                           context_block_size=4))
+    scores = torch.zeros(3, 1, st.vocab_size)
+    scores[:2, 0, st.END], scores[2, 0, 0] = 9, 9  # the third never ends
+    monkeypatch.setattr(model, "logits", lambda *a: scores.clone())
+    out = lambda **how: model.generate(torch.full((3, 1), st.BOS), torch.zeros(3, 4, dtype=torch.long), 40, do_sample=False,
+                                       end_token=st.END, pad_token=st.PAD, **how)
+    assert out(enough=2).shape[1] == 2 and out().shape[1] == 41

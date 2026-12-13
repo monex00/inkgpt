@@ -15,6 +15,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from inpaint import around, redraw
 from strokes import corners
 
+TRIES = 4  # drawings made at once for each request, the best one shown
 SIDE = 480  # the pad's side in pixels; a drawing asked from nothing fills 70% of it
 
 JS = """
@@ -142,6 +143,6 @@ class Pad(anywidget.AnyWidget):
         mid, side = frame(kept + gone)
         # a pen leaves a point every few pixels; the drawings the model learned from keep only the corners
         plain = [s[sorted(corners(s, 2 * side / 255))] for s in kept]
-        new = redraw(model, dataset, [(s - mid) / side for s in plain], ask["words"].strip(), seed=ask["n"] % 2 ** 31, mark=mark,
+        new = redraw(model, dataset, [(s - mid) / side for s in plain], ask["words"].strip(), seed=ask["n"] % 2 ** 31, mark=mark, tries=TRIES,
                      hole=None if hole is None else (hole - mid) / side)
         return [s[:, :2] * side + mid for s in new if len(s) > 1]

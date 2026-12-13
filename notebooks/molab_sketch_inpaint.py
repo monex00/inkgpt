@@ -279,7 +279,7 @@ def _(CHECKPOINTS, I, MODELS, OWN, P, QUICK, REPO, hf_api, mo, run_name, show_bu
     _fig, _axes = plt.subplots(len(_rows), 1 + len(MODELS), figsize=(2.8 * (1 + len(MODELS)), 2.6 * len(_rows)), squeeze=False)
     for _line, (_label, _kept, _gone, _what) in zip(_axes, _rows):
         _drawn = [(_what, _gone, "#bbbbbb")]
-        _drawn += [(_name, I.redraw(_m, _ds, _kept, _label, I.around(_gone, 0.04), seed=1, mark=_mark), "#d6336c") for _name, (_m, _ds, _mark) in MODELS.items()]
+        _drawn += [(_name, I.redraw(_m, _ds, _kept, _label, I.around(_gone, 0.04), seed=1, mark=_mark, tries=4), "#d6336c") for _name, (_m, _ds, _mark) in MODELS.items()]
         for _ax, (_title, _ink, _color) in zip(_line, _drawn):
             for _strokes, _c in ((_kept, "k"), (_ink, _color)):
                 for _s in _strokes:

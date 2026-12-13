@@ -1061,7 +1061,7 @@ class PenTransformer(nn.Module):
 
     @torch.inference_mode()
     def generate(self, idx, context, max_new_tokens, temperature=1.0, top_k=None,
-                 do_sample=True, end_token=None, pad_token=None, source=None, generator=None, guidance=1.0, blank=None):
+                 do_sample=True, end_token=None, pad_token=None, source=None, generator=None, guidance=1.0, blank=None, enough=None):
         was_training = self.training
         self.eval()
         B, T0 = idx.shape
@@ -1107,7 +1107,7 @@ class PenTransformer(nn.Module):
                 nxt[done] = pad_token if pad_token is not None else end_token
                 done |= nxt.squeeze(1) == end_token
             tokens.append(nxt)
-            if end_token is not None and step % 16 == 0 and done.all():
+            if end_token is not None and step % 16 == 0 and done.sum() >= (enough or B):
                 break
         self.train(was_training)
         return torch.cat(tokens, dim=1)
