@@ -59,8 +59,9 @@ def _():
     import sys
     import time
     import urllib.request
+    import zipfile
     from pathlib import Path
-    return Path, os, shutil, signal, subprocess, sys, time, urllib
+    return Path, os, shutil, signal, subprocess, sys, time, urllib, zipfile
 
 
 @app.cell
@@ -98,14 +99,14 @@ def _(Path, branch, os, shutil, subprocess):
 
 
 @app.cell
-def _(REPO, hf_token, mo, urllib):
+def _(REPO, hf_token, mo, urllib, zipfile):
     import torch
     from huggingface_hub import HfApi, hf_hub_download
 
     DEVICE = "cuda" if torch.cuda.is_available() else "cpu"
     _release = "https://github.com/greydanus/pengpt/releases/download/models-2026-11-16/"
     for _f in ("sketch.pt", "siglip-text.npz"):
-        if not (REPO / "out/release" / _f).exists():
+        if not zipfile.is_zipfile(REPO / "out/release" / _f):  # both are zip files: one cut short by a stopped cell is fetched again
             (REPO / "out/release").mkdir(parents=True, exist_ok=True)
             urllib.request.urlretrieve(_release + _f, REPO / "out/release" / _f)
     DATA, CHECKPOINTS = "monex00/kesu-data", "monex00/kesu-checkpoints"
