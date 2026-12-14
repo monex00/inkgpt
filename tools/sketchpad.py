@@ -134,7 +134,7 @@ class Pad(anywidget.AnyWidget):
         self.answer = {"n": ask["n"], "strokes": [np.round(s, 1).tolist() for s in new], "note": note}
 
     def draw(self, ask):
-        model, dataset, mark = self.by_name[ask["model"]]
+        model, dataset, mark, source = (*self.by_name[ask["model"]], "")[:4]  # the source whose style it draws in, if given
         kept, gone = ([np.array(s, float) for s in ask[k] if len(s) > 1] for k in ("kept", "gone"))
         # where to draw: the place marked, or the one the erased strokes leave
         hole = np.array(ask["box"], float) if ask.get("box") else around(gone, 4.0) if gone else None
@@ -144,5 +144,5 @@ class Pad(anywidget.AnyWidget):
         # a pen leaves a point every few pixels; the drawings the model learned from keep only the corners
         plain = [s[sorted(corners(s, 2 * side / 255))] for s in kept]
         new = redraw(model, dataset, [(s - mid) / side for s in plain], ask["words"].strip(), seed=ask["n"] % 2 ** 31, mark=mark, tries=TRIES,
-                     hole=None if hole is None else (hole - mid) / side)
+                     source=source, hole=None if hole is None else (hole - mid) / side)
         return [s[:, :2] * side + mid for s in new if len(s) > 1]
