@@ -34,11 +34,10 @@ def _():
         stay come first, then a mark, the place to draw in, and the strokes to draw (`inpaint.py`). It learns from
         ControlSketch, 34,989 drawings of 100 things laid out in 32 curves each (SwiftSketch, Arar et al. 2025, read from
         ControlSketch-Part, Du et al. 2026), with a part erased or a second drawing added, alone or in a scene of two or
-        three things. Common words it lacks (sun, tree, bird) are drawn by `sketch.pt` in the same style.
+        three things.
 
         1. clone `monex00/kesu` at a branch, fetch `sketch.pt` and the text tower from the release;
-        2. the drawings: the missing words by `sketch.pt` (`tools/selfdraw.py`), joined to ControlSketch
-           (`tools/controlsketch.py`), and their vectors (SigLIP 2);
+        2. the drawings, ControlSketch's own and no others (`tools/controlsketch.py`), and their vectors (SigLIP 2);
         3. fine-tune, checkpoints to a private Hugging Face repo;
         4. try it: a pad to draw on, rub strokes out or mark a place, and have a model draw there (works before training
            too, with `sketch.pt`, which only continues what it sees);
@@ -120,26 +119,19 @@ def _(REPO, hf_token, mo, urllib, zipfile):
 @app.cell
 def _(mo):
     per = mo.ui.number(start=10, stop=2000, value=400, label="ControlSketch drawings a category, at most")
-    own = mo.ui.number(start=10, stop=2000, value=300, label="drawings by sketch.pt a missing word, before the choice")
-    missing = mo.ui.text_area(value="sun,cloud,tree,palm tree,bird,owl,swan,penguin,house,barn,church,lighthouse,sailboat,mushroom,"
-                              "house plant,cactus,pineapple,pear,onion,mug,wine glass,hot air balloon,tent,van,tractor,couch,bench,"
-                              "umbrella,guitar,snail,sea turtle,panda,hedgehog,frog", label="missing words", full_width=True)
     data_button = mo.ui.switch(label="get the drawings")
     mo.vstack([mo.md("**The drawings.** They are fetched from the private data repo if they are there; otherwise they are made, seen by "
-                     "SigLIP 2 (`inpaint.py vectors`) and uploaded. Of those by `sketch.pt`, the ones SigLIP 2 takes for another word "
-                     "go, then the worse half. Turn the switch on, then run the cell below if it does not start by itself."),
-               mo.hstack([per, own]), missing, data_button])
-    return data_button, missing, own, per
+                     "SigLIP 2 (`inpaint.py vectors`) and uploaded. Turn the switch on, then run the cell below if it does not start "
+                     "by itself."), mo.hstack([per, data_button])])
+    return data_button, per
 
 
 @app.cell
-def _(DATA, REPO, data_button, hf_api, hf_hub_download, hf_token, missing, mo, own, per, shutil, subprocess, sys):
+def _(DATA, REPO, data_button, hf_api, hf_hub_download, hf_token, mo, per, shutil, subprocess, sys):
     mo.stop(not data_button.value)
     hf_token()  # a missing token stops here, before the work
-    import zlib
     # the file's name makes it the source sketch.pt already knows
-    FILE, _own = "data/controlsketch.sketch.parquet", "data/own.sketch.parquet"
-    _in_repo = f"controlsketch/{per.value}-{own.value}-{zlib.crc32(missing.value.encode()):08x}"
+    FILE, _in_repo = "data/controlsketch.sketch.parquet", f"controlsketch/{per.value}"
     _both = [FILE, FILE.replace(".sketch.", ".vectors.")]
     (REPO / "data").mkdir(exist_ok=True)
     try:
@@ -147,11 +139,8 @@ def _(DATA, REPO, data_button, hf_api, hf_hub_download, hf_token, missing, mo, o
             shutil.copy(hf_hub_download(DATA, f"{_in_repo}/{_path[5:]}", repo_type="dataset", token=hf_token()), REPO / _path)
         _how = "fetched from the data repo"
     except Exception:
-        for _make in (["tools/selfdraw.py", "--categories", missing.value, "--per", str(own.value), "--first", "--keep", "0.5",
-                       "--source", "controlsketch", "--out", _own],
-                      ["tools/controlsketch.py", "--per", str(per.value), "--also", _own, "--out", FILE],
-                      ["inpaint.py", "vectors", "--dataset", FILE]):
-            print(" ".join(_make[:1]), flush=True)
+        for _make in (["tools/controlsketch.py", "--per", str(per.value), "--out", FILE], ["inpaint.py", "vectors", "--dataset", FILE]):
+            print(_make[0], flush=True)
             subprocess.run([sys.executable, *_make], cwd=REPO, check=True)
         for _path in _both:
             hf_api().upload_file(path_or_fileobj=str(REPO / _path), path_in_repo=f"{_in_repo}/{_path[5:]}", repo_id=DATA,
@@ -162,8 +151,8 @@ def _(DATA, REPO, data_button, hf_api, hf_hub_download, hf_token, missing, mo, o
 
 
 @app.cell
-def _(FILE, REPO, missing, mo, sys):
-    # before training: a few of each missing word as they came, to take out of the list the ones drawn badly
+def _(FILE, REPO, mo, sys):
+    # what the model will learn from, at random
     sys.path[:0] = [str(REPO)] if str(REPO) not in sys.path else []
     import matplotlib.pyplot as plt
     import numpy as np
@@ -171,16 +160,11 @@ def _(FILE, REPO, missing, mo, sys):
 
     _f = StrokeFile(str(REPO / FILE))
     _labels = np.array(_f.tables["label"])[np.asarray(_f.cols["label"])]
-    _words = [_w.strip() for _w in missing.value.split(",") if _w.strip()]
-    _fig, _axes = plt.subplots(len(_words), 12, figsize=(14, 1.25 * len(_words)), squeeze=False)
-    for _line, _w in zip(_axes, _words):
-        _of = np.flatnonzero(_labels == _w)
-        for _ax in _line:
-            _ax.axis("off"), _ax.set_aspect("equal")
-        for _ax, _j in zip(_line, np.random.default_rng(0).permutation(_of)):
-            for _s in _f.strokes(int(_j)):
-                _ax.plot(_s[:, 0], -_s[:, 1], color="k", lw=0.8)
-        _line[0].set_title(f"{_w}: {len(_of)} kept", fontsize=7, loc="left")
+    _fig, _axes = plt.subplots(5, 12, figsize=(14, 6.5))
+    for _ax, _j in zip(_axes.flat, np.random.default_rng(0).choice(len(_f), _axes.size, replace=False)):
+        for _s in _f.strokes(int(_j)):
+            _ax.plot(_s[:, 0], -_s[:, 1], color="k", lw=0.8)
+        _ax.set_title(_labels[_j], fontsize=7), _ax.axis("off"), _ax.set_aspect("equal")
     plt.tight_layout()
     mo.vstack([mo.md(f"{len(_f):,} drawings of {len(set(_labels))} things"), _fig])
     return StrokeFile, np, plt
