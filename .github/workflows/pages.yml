@@ -27,7 +27,7 @@ jobs:
         with:
           python-version: "3.12"
       - name: Install
-        run: pip install "marimo==0.26.1" numpy pytest
+        run: pip install "marimo==0.26.1" numpy pytest uv  # uv: the wasm export resolves local imports with it
       - name: The pen and the hand
         run: |
           mkdir -p out/release
