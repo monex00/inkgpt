@@ -34,10 +34,11 @@ def _():
         stay come first, then a mark, the place to draw in, and the strokes to draw (`inpaint.py`). It learns from
         ControlSketch, 34,989 drawings of 100 things laid out in 32 curves each (SwiftSketch, Arar et al. 2025, read from
         ControlSketch-Part, Du et al. 2026), with a part erased or a second drawing added, alone or in a scene of two or
-        three things.
+        three things. A smaller share are simple drawings, made by `sketch.pt` itself and from Quick, Draw! (Google, CC BY 4.0),
+        so that it still completes those: each drawing comes with its source, and a scene never mixes two.
 
         1. clone `monex00/kesu` at a branch, fetch `sketch.pt` and the text tower from the release;
-        2. the drawings, ControlSketch's own and no others (`tools/controlsketch.py`), and their vectors (SigLIP 2);
+        2. the drawings (`tools/controlsketch.py`, `tools/selfdraw.py`, `tools/quickdraw.py`) and their vectors (SigLIP 2);
         3. fine-tune, checkpoints to a private Hugging Face repo;
         4. try it: a pad to draw on, rub strokes out or mark a place, and have a model draw there (works before training
            too, with `sketch.pt`, which only continues what it sees);
@@ -119,61 +120,72 @@ def _(REPO, hf_token, mo, urllib, zipfile):
 @app.cell
 def _(mo):
     per = mo.ui.number(start=10, stop=2000, value=400, label="ControlSketch drawings a category, at most")
+    simple = mo.ui.number(start=0.0, stop=0.9, step=0.05, value=0.3, label="share of simple drawings")
     data_button = mo.ui.switch(label="get the drawings")
     mo.vstack([mo.md("**The drawings.** They are fetched from the private data repo if they are there; otherwise they are made, seen by "
                      "SigLIP 2 (`inpaint.py vectors`) and uploaded. Turn the switch on, then run the cell below if it does not start "
-                     "by itself."), mo.hstack([per, data_button])])
-    return data_button, per
+                     "by itself."), mo.hstack([per, simple, data_button])])
+    return data_button, per, simple
 
 
 @app.cell
-def _(DATA, REPO, data_button, hf_api, hf_hub_download, hf_token, mo, per, shutil, subprocess, sys):
+def _(DATA, REPO, data_button, hf_api, hf_hub_download, hf_token, mo, per, shutil, simple, subprocess, sys):
     mo.stop(not data_button.value)
     hf_token()  # a missing token stops here, before the work
-    # the file's name makes it the source sketch.pt already knows
-    FILE, _in_repo = "data/controlsketch.sketch.parquet", f"controlsketch/{per.value}"
-    _both = [FILE, FILE.replace(".sketch.", ".vectors.")]
+    sys.path[:0] = [str(REPO)] if str(REPO) not in sys.path else []
+    from strokes import StrokeFile
+
+    # the file's name is the source of its drawings: sketch.pt knows controlsketch and quickdraw, and takes selfdraw as no source
+    _sets = [("controlsketch", per.value, 1 - simple.value), ("selfdraw", 150, simple.value * 2 / 3), ("quickdraw", 500, simple.value / 3)]
+    FILES, _spec, _done = [], [], []
     (REPO / "data").mkdir(exist_ok=True)
-    try:
-        for _path in _both:
-            shutil.copy(hf_hub_download(DATA, f"{_in_repo}/{_path[5:]}", repo_type="dataset", token=hf_token()), REPO / _path)
-        _how = "fetched from the data repo"
-    except Exception:
-        for _make in (["tools/controlsketch.py", "--per", str(per.value), "--out", FILE], ["inpaint.py", "vectors", "--dataset", FILE]):
-            print(_make[0], flush=True)
-            subprocess.run([sys.executable, *_make], cwd=REPO, check=True)
-        for _path in _both:
-            hf_api().upload_file(path_or_fileobj=str(REPO / _path), path_in_repo=f"{_in_repo}/{_path[5:]}", repo_id=DATA,
-                                 repo_type="dataset")
-        _how = "made, seen by SigLIP 2 and uploaded"
-    mo.md(f"`{FILE}`: {_how}")
-    return (FILE,)
+    for _name, _per, _share in _sets:
+        if not _share:
+            continue
+        _file = f"data/{_name}.sketch.parquet"
+        _both = [_file, _file.replace(".sketch.", ".vectors.")]
+        try:
+            for _path in _both:
+                shutil.copy(hf_hub_download(DATA, f"{_name}/{_per}/{_path[5:]}", repo_type="dataset", token=hf_token()), REPO / _path)
+            _how = "fetched from the data repo"
+        except Exception:
+            for _make in ([f"tools/{_name}.py", "--per", str(_per), "--out", _file], ["inpaint.py", "vectors", "--dataset", _file]):
+                print(*_make, flush=True)
+                subprocess.run([sys.executable, *_make], cwd=REPO, check=True)
+            for _path in _both:
+                hf_api().upload_file(path_or_fileobj=str(REPO / _path), path_in_repo=f"{_name}/{_per}/{_path[5:]}", repo_id=DATA,
+                                     repo_type="dataset")
+            _how = "made, seen by SigLIP 2 and uploaded"
+        _n = len(StrokeFile(str(REPO / _file)))
+        FILES.append(_file), _spec.append(f"{_file}:{1e5 * _share / _n:.4f}")  # a weight is of one drawing, a share of the whole file
+        _done.append(f"`{_file}`: {_n:,} drawings, {_share:.0%} of what the model sees, {_how}")
+    DATASET = ",".join(_spec)
+    mo.md("  \n".join(_done))
+    return DATASET, FILES, StrokeFile
 
 
 @app.cell
-def _(FILE, REPO, mo, sys):
-    # what the model will learn from, at random
-    sys.path[:0] = [str(REPO)] if str(REPO) not in sys.path else []
+def _(FILES, REPO, StrokeFile, mo):
+    # what the model will learn from, at random: two rows of each file
     import matplotlib.pyplot as plt
     import numpy as np
-    from strokes import StrokeFile
 
-    _f = StrokeFile(str(REPO / FILE))
-    _labels = np.array(_f.tables["label"])[np.asarray(_f.cols["label"])]
-    _fig, _axes = plt.subplots(5, 12, figsize=(14, 6.5))
-    for _ax, _j in zip(_axes.flat, np.random.default_rng(0).choice(len(_f), _axes.size, replace=False)):
-        for _s in _f.strokes(int(_j)):
-            _ax.plot(_s[:, 0], -_s[:, 1], color="k", lw=0.8)
-        _ax.set_title(_labels[_j], fontsize=7), _ax.axis("off"), _ax.set_aspect("equal")
+    _fig, _axes = plt.subplots(2 * len(FILES), 12, figsize=(14, 2.6 * len(FILES)))
+    for _k, _file in enumerate(FILES):
+        _f = StrokeFile(str(REPO / _file))
+        for _ax, _j in zip(_axes[2 * _k:2 * _k + 2].flat, np.random.default_rng(0).choice(len(_f), 24, replace=False)):
+            for _s in _f.strokes(int(_j)):
+                _ax.plot(_s[:, 0], -_s[:, 1], color="k", lw=0.8)
+            _ax.set_title(_f.tables["label"][_f.cols["label"][_j]], fontsize=7), _ax.axis("off"), _ax.set_aspect("equal")
     plt.tight_layout()
-    mo.vstack([mo.md(f"{len(_f):,} drawings of {len(set(_labels))} things"), _fig])
-    return StrokeFile, np, plt
+    _fig
+    return np, plt
 
 
 @app.cell
 def _(mo):
-    run_name = mo.ui.text(value="inpaint_v4", label="run")
-    steps = mo.ui.number(start=10, stop=100_000, value=4000, label="steps")
+    run_name = mo.ui.text(value="inpaint_v5", label="run")
+    steps = mo.ui.number(start=10, stop=100_000, value=6000, label="steps")
     lr_scale = mo.ui.number(start=0.01, stop=1.0, step=0.01, value=0.1, label="learning rate x")
     upload_every = mo.ui.number(start=1, stop=120, value=10, label="upload every (minutes)")
     train_button = mo.ui.switch(label="train")
@@ -184,11 +196,11 @@ def _(mo):
 
 
 @app.cell
-def _(CHECKPOINTS, DEVICE, FILE, REPO, hf_api, lr_scale, mo, os, run_name, signal, steps, subprocess, sys, time, train_button, upload_every):
+def _(CHECKPOINTS, DATASET, DEVICE, REPO, hf_api, lr_scale, mo, os, run_name, signal, steps, subprocess, sys, time, train_button, upload_every):
     mo.stop(not train_button.value)
     _out = f"out/{run_name.value}"
     _k = lr_scale.value
-    _args = [sys.executable, "inpaint.py", "train", "--dataset", FILE, "--out_dir", _out, "--steps", str(steps.value),
+    _args = [sys.executable, "inpaint.py", "train", "--dataset", DATASET, "--out_dir", _out, "--steps", str(steps.value),
              "--batch_tokens", "65536", "--pad", "16", "--learning_rate", str(6e-3 * _k), "--embedding_lr", str(6e-3 * _k),
              "--matrix_lr", str(0.04 * _k), "--warmup", "100", "--eval_every", "500", "--sample_every", "1000",
              "--showcase", "cat|bicycle|house", "--keep", "true", "--device", DEVICE]
@@ -228,7 +240,7 @@ def _(mo):
     pad_button = mo.ui.switch(label="open the pad", value=True)
     mo.vstack([mo.md("**Try it.** Draw, or write what you want and press *draw* on the empty pad. With the *eraser* touch the strokes to "
                      "take away, then press *draw* again: the new ink is pink. To add something, press *where*, drag a box, and write "
-                     "only the new thing (`hat`). "
+                     "only the new thing (`hat`). *illustrator* and *simple* are one model asked for two styles: take the one of your drawing. "
                      "Run the cell below again after training: the new model joins the list."), pad_button])
     return (pad_button,)
 
@@ -243,7 +255,7 @@ def _(CHECKPOINTS, DEVICE, REPO, hf_hub_download, hf_token, mo, pad_button, run_
 
     I.text_tower(str(REPO / "out/release/siglip-text.npz"))
     MODELS = {}
-    for _name in ("sketch.pt", "inpaint_v3", run_name.value):
+    for _name in ("sketch.pt", "inpaint_v3", "inpaint_v4", run_name.value):
         _mark = _name != "sketch.pt"
         _path = REPO / (f"out/{_name}/best.pt" if _mark else "out/release/sketch.pt")
         if not _path.exists():
@@ -255,7 +267,9 @@ def _(CHECKPOINTS, DEVICE, REPO, hf_hub_download, hf_token, mo, pad_button, run_
                 pass  # not trained yet
         if _path.exists():
             _model, _ds, _, _ = P.load_for_sampling(str(_path), DEVICE)
-            MODELS[_name] = (_model.eval(), _ds, _mark, "" if _name == "inpaint_v3" else "controlsketch")
+            _styles = {"sketch.pt": {"": "controlsketch"}, "inpaint_v3": {"": ""}, "inpaint_v4": {"": "controlsketch"}}
+            for _style, _source in _styles.get(_name, {" illustrator": "controlsketch", " simple": ""}).items():
+                MODELS[_name + _style] = (_model.eval(), _ds, _mark, _source)
     pad = mo.ui.anywidget(Pad(MODELS))
     pad
     return I, MODELS, P
@@ -270,23 +284,25 @@ def _(mo):
 
 
 @app.cell
-def _(CHECKPOINTS, FILE, I, MODELS, P, REPO, StrokeFile, hf_api, mo, np, plt, run_name, show_button):
+def _(CHECKPOINTS, FILES, I, MODELS, P, REPO, StrokeFile, hf_api, mo, np, plt, run_name, show_button):
     mo.stop(not show_button.value)
     from strokes import held_out, to_points, to_strokes
 
-    _f = StrokeFile(str(REPO / FILE))
-    _ids = np.random.default_rng(0).permutation(np.flatnonzero(held_out(_f, 50)))
-    _all = [(_f.tables["label"][_f.cols["label"][_j]], to_strokes(P.centred(_f.strokes(int(_j)))), int(_j)) for _j in _ids[:40]]
-    _cuts = [(_l, *_split, f"{_l}: the part erased") for _l, _s, _j in _all
-             if (_split := I.cut(to_points(_s), np.random.default_rng(_j), tail=0))]
-    _scenes = []
-    for (_l, _kept, _gone, _), (_, _s, _j) in zip(_cuts[5:8], _all[30:33]):
-        _other = I.beside(_kept + _gone, _s, np.random.default_rng(_j), least=0.7, most=1.4)
-        _box = I.around(_kept + _gone + _other)
-        _fit = lambda strokes, box=_box: [(s - box.mean(0)) / np.ptp(box, 0).max() for s in strokes]
-        _scenes.append((_l, _fit(_other + _kept), _fit(_gone), f"{_l}: the part erased, in a scene"))
-    _rows = _cuts[:5] + _scenes + [(_b[0], _a[1], I.set_on(_a[1], _b[1], np.random.default_rng(_b[2])), f"{_a[0]}, {_b[0]} to add")
-                          for _a, _b in zip(_all[20:23], _all[23:26])]
+    _rows = []
+    for _file in FILES[:2]:
+        _f = StrokeFile(str(REPO / _file))
+        _ids = np.random.default_rng(0).permutation(np.flatnonzero(held_out(_f, 50)))
+        _all = [(_f.tables["label"][_f.cols["label"][_j]], to_strokes(P.centred(_f.strokes(int(_j)))), int(_j)) for _j in _ids[:40]]
+        _cuts = [(_l, *_split, f"{_l}: the part erased") for _l, _s, _j in _all
+                 if (_split := I.cut(to_points(_s), np.random.default_rng(_j), tail=0))]
+        _scenes = []
+        for (_l, _kept, _gone, _), (_, _s, _j) in zip(_cuts[5:8], _all[30:33]):
+            _other = I.beside(_kept + _gone, _s, np.random.default_rng(_j), least=0.7, most=1.4)
+            _box = I.around(_kept + _gone + _other)
+            _fit = lambda strokes, box=_box: [(s - box.mean(0)) / np.ptp(box, 0).max() for s in strokes]
+            _scenes.append((_l, _fit(_other + _kept), _fit(_gone), f"{_l}: the part erased, in a scene"))
+        _rows += _cuts[:5] + _scenes + [(_b[0], _a[1], I.set_on(_a[1], _b[1], np.random.default_rng(_b[2])), f"{_a[0]}, {_b[0]} to add")
+                              for _a, _b in zip(_all[20:23], _all[23:26])]
     _fig, _axes = plt.subplots(len(_rows), 1 + len(MODELS), figsize=(2.8 * (1 + len(MODELS)), 2.6 * len(_rows)), squeeze=False)
     for _line, (_label, _kept, _gone, _what) in zip(_axes, _rows):
         _drawn = [(_what, _gone, "#bbbbbb")]
