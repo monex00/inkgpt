@@ -1,0 +1,60 @@
+name: pages
+
+# The browser page of notebooks/inkgpt.py, rebuilt from the notebook on every push to the branch it lives on, so what
+# runs in Pyodide never drifts from the source. notebooks/public/ (the drawings made in advance) is copied next to the
+# page by the export; the numpy pen and PenGPT's handwriting model are put there first, so the page needs nothing else.
+
+on:
+  push:
+    branches: [sketch-inpaint]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install
+        run: pip install "marimo==0.26.1" numpy pytest
+      - name: The pen and the hand
+        run: |
+          mkdir -p out/release
+          curl -fsSL -o out/release/hand.npz https://github.com/greydanus/pengpt/releases/download/models-2026-11-16/hand.npz
+          cp inference/pen.py out/release/hand.npz notebooks/public/
+      - name: Test
+        run: python -m pytest -q tests/test_inkgpt_notebook.py
+      - name: Guard the notebook
+        # runs every cell inside the marimo runtime: a broken cell fails here
+        working-directory: notebooks
+        run: marimo export html inkgpt.py -o /tmp/check.html --no-sandbox
+      - name: Export the page
+        working-directory: notebooks
+        run: |
+          marimo export html-wasm inkgpt.py -o ../site --mode run --no-sandbox
+          rm -f ../site/*.md  # notes marimo leaves for coding agents
+          touch ../site/.nojekyll
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

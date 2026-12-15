@@ -28,7 +28,7 @@ def _():
 
     mo.md(
         r"""
-        # kesu · erase and redraw, on molab
+        # InkGPT · erase and redraw, on molab
 
         The drawing model (`sketch.pt`, 54M) is fine-tuned to draw what is missing from a drawing: the strokes that
         stay come first, then a mark, the place to draw in, and the strokes to draw (`inpaint.py`). It learns from
@@ -37,7 +37,7 @@ def _():
         three things. A smaller share are simple drawings, made by `sketch.pt` itself and from Quick, Draw! (Google, CC BY 4.0),
         so that it still completes those: each drawing comes with its source, and a scene never mixes two.
 
-        1. clone `monex00/kesu` at a branch, fetch `sketch.pt` and the text tower from the release;
+        1. clone `monex00/inkgpt` at a branch, fetch `sketch.pt` and the text tower from the release;
         2. the drawings (`tools/controlsketch.py`, `tools/selfdraw.py`, `tools/quickdraw.py`) and their vectors (SigLIP 2);
         3. fine-tune, checkpoints to a private Hugging Face repo;
         4. try it: a pad to draw on, rub strokes out or mark a place, and have a model draw there (works before training
@@ -67,7 +67,7 @@ def _():
 
 @app.cell
 def _(mo):
-    branch = mo.ui.text(value="sketch-inpaint", label="branch of monex00/kesu")
+    branch = mo.ui.text(value="sketch-inpaint", label="branch of monex00/inkgpt")
     token_box = mo.ui.text(kind="password", label="HF token (only if HF_TOKEN is not set)")
     mo.hstack([branch, token_box])
     return branch, token_box
@@ -85,12 +85,12 @@ def _(os, token_box):
 
 @app.cell
 def _(Path, branch, os, shutil, subprocess):
-    # KESU_DIR points at an existing checkout (a local run); otherwise the branch is cloned or updated in ~/kesu
-    REPO = Path(os.environ.get("KESU_DIR", Path.home() / "kesu")).resolve()
-    if "KESU_DIR" not in os.environ:
+    # INKGPT_DIR points at an existing checkout (a local run); otherwise the branch is cloned or updated in ~/inkgpt
+    REPO = Path(os.environ.get("INKGPT_DIR", Path.home() / "inkgpt")).resolve()
+    if "INKGPT_DIR" not in os.environ:
         if not (REPO / ".git").exists():
             shutil.rmtree(REPO, ignore_errors=True)
-            subprocess.run(["git", "clone", "--branch", branch.value, "https://github.com/monex00/kesu.git", str(REPO)], check=True)
+            subprocess.run(["git", "clone", "--branch", branch.value, "https://github.com/monex00/inkgpt.git", str(REPO)], check=True)
         else:
             subprocess.run(["git", "-C", str(REPO), "fetch", "origin", branch.value], check=True)
             subprocess.run(["git", "-C", str(REPO), "checkout", "-B", branch.value, f"origin/{branch.value}"], check=True)
@@ -238,20 +238,23 @@ def _(CHECKPOINTS, DATASET, DEVICE, REPO, hf_api, lr_scale, mo, os, run_name, si
 @app.cell
 def _(mo):
     pad_button = mo.ui.switch(label="open the pad", value=True)
+    judge_button = mo.ui.switch(label="show only a drawing SigLIP 2 takes for the words (1.5 GB the first time)", value=True)
     mo.vstack([mo.md("**Try it.** Draw, or write what you want and press *draw* on the empty pad. With the *eraser* touch the strokes to "
                      "take away, then press *draw* again: the new ink is pink. To add something, press *where*, drag a box, and write "
                      "only the new thing (`hat`). *illustrator* and *simple* are one model asked for two styles: take the one of your drawing. "
-                     "Run the cell below again after training: the new model joins the list."), pad_button])
-    return (pad_button,)
+                     "Run the cell below again after training: the new model joins the list. A word a letter or two off is "
+                     "taken for the known word it is near."), pad_button, judge_button])
+    return judge_button, pad_button
 
 
 @app.cell
-def _(CHECKPOINTS, DEVICE, REPO, hf_hub_download, hf_token, mo, pad_button, run_name, shutil, sys):
+def _(CHECKPOINTS, DEVICE, REPO, hf_hub_download, hf_token, judge_button, mo, pad_button, run_name, shutil, sys):
     mo.stop(not pad_button.value)
     sys.path[:0] = [str(REPO), str(REPO / "inference"), str(REPO / "tools")]
     import inpaint as I
     import pengpt as P
-    from sketchpad import Pad
+    import vectors
+    from sketchpad import Judge, Pad
 
     I.text_tower(str(REPO / "out/release/siglip-text.npz"))
     MODELS = {}
@@ -270,7 +273,8 @@ def _(CHECKPOINTS, DEVICE, REPO, hf_hub_download, hf_token, mo, pad_button, run_
             _styles = {"sketch.pt": {"": "controlsketch"}, "inpaint_v3": {"": ""}, "inpaint_v4": {"": "controlsketch"}}
             for _style, _source in _styles.get(_name, {" illustrator": "controlsketch", " simple": ""}).items():
                 MODELS[_name + _style] = (_model.eval(), _ds, _mark, _source)
-    pad = mo.ui.anywidget(Pad(MODELS))
+    _judge = Judge(encoder=vectors.Siglip("google/siglip2-base-patch16-224")) if judge_button.value else None
+    pad = mo.ui.anywidget(Pad(MODELS, judge=_judge))
     pad
     return I, MODELS, P
 
