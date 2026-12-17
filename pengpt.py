@@ -970,12 +970,12 @@ class Eye(nn.Module):
         self.stem = nn.Sequential(conv(2, 64), nn.GELU(), conv(64, 128), nn.GELU(), conv(128, width))
         self.pos = nn.Linear(4 * cfg.pen_pos_bands, width, bias=False)
         self.view = nn.Parameter(torch.zeros(cfg.image_views, 1, width))
-        small = type("Small", (), {"n_embd": width, "n_head": heads})
-        self.attn = nn.ModuleList(Attention(small) for _ in range(layers))
+        self.qkv = nn.ModuleList(nn.Linear(width, 3 * width, bias=False) for _ in range(layers))
+        self.proj = nn.ModuleList(nn.Linear(width, width, bias=False) for _ in range(layers))
         self.mlp = nn.ModuleList(nn.Sequential(nn.Linear(width, 4 * width, bias=False), nn.GELU(),
                                                nn.Linear(4 * width, width, bias=False)) for _ in range(layers))
         self.out = nn.Linear(width, cfg.n_embd, bias=False)
-        self.cfg, self.size = cfg, cfg.image_views * (2 * cfg.image_size ** 2 + 3)
+        self.cfg, self.heads, self.size = cfg, heads, cfg.image_views * (2 * cfg.image_size ** 2 + 3)
 
     def forward(self, flat):
         cfg, B, V, S = self.cfg, len(flat), self.cfg.image_views, self.cfg.image_size
@@ -989,9 +989,9 @@ class Eye(nn.Module):
         angles = xy[..., None] * (torch.pi / 2 ** (k + 1))
         x = x.flatten(2).transpose(1, 2).reshape(B, V, n * n, -1) + self.view
         x = (x + self.pos(torch.cat([angles.sin(), angles.cos()], -1).flatten(-2))).reshape(B, V * n * n, -1)
-        everywhere = torch.ones(1, 1, 1, 1, dtype=torch.bool, device=flat.device)
-        for attn, mlp in zip(self.attn, self.mlp):
-            x = x + attn(rms_norm(x), mask=everywhere)
+        for qkv, proj, mlp in zip(self.qkv, self.proj, self.mlp):  # every patch sees every other: no mask, so any kernel will do
+            q, k, v = (_split_heads(t, self.heads) for t in qkv(rms_norm(x)).split(x.size(-1), -1))
+            x = x + proj(_merge_heads(F.scaled_dot_product_attention(q, k, v)))
             x = x + mlp(rms_norm(x))
         return rms_norm(self.out(rms_norm(x)))
 
