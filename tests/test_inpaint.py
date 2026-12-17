@@ -115,7 +115,7 @@ def test_a_part_erased_in_a_scene_leaves_the_other_things_whole(tmp_path, monkey
     train.plain, train.add, train.hole, train.scene = 0, 0, 0, 1
     n, counts = len(house()), set()
     for seed in range(30):
-        base, new, told, _ = train.plan(np.random.default_rng(seed))
+        base, new, told, *_ = train.plan(np.random.default_rng(seed))
         mark = int(np.flatnonzero(base == st.WORD)[0])
         kept, whole = (to_strokes(st.decode_word(t, smooth=False)) for t in (base[:mark], np.delete(base, mark)))
         assert len(to_strokes(new)) < n and len(whole) % n == 0 and len(whole) - len(kept) == len(to_strokes(new))

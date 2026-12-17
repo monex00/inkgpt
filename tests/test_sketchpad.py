@@ -30,6 +30,9 @@ def test_the_pad_hands_the_model_its_frame_and_puts_the_answer_back_on_the_pad(m
     assert seen["hole"] is None and pad.answer["strokes"] == [[[50, 25], [100, 75]]]
     pad.ask = {"n": 5, "model": "styled", "words": "buttefly", "kept": kept, "gone": gone}
     assert seen["source"] == "controlsketch" and seen["text"] == "butterfly" and "taken for" in pad.answer["note"]
+    pad.by_name["eye"] = (type("Seeing", (), {"cfg": type("Cfg", (), {"image_size": 96})}), None, True)
+    pad.ask = {"n": 6, "model": "eye", "words": "hat", "kept": kept + gone, "gone": [], "box": [[100, 100], [200, 150]]}
+    assert len(seen["kept"]) == 2  # a model that sees the scene is not cropped to the place
     pad.ask = {"n": 4, "model": "absent", "words": "", "kept": [], "gone": []}
     assert pad.answer["strokes"] == [] and "KeyError" in pad.answer["note"]
 

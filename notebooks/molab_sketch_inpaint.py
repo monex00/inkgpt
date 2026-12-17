@@ -67,7 +67,7 @@ def _():
 
 @app.cell
 def _(mo):
-    branch = mo.ui.text(value="sketch-inpaint", label="branch of monex00/inkgpt")
+    branch = mo.ui.text(value="sketch-eye", label="branch of monex00/inkgpt")
     token_box = mo.ui.text(kind="password", label="HF token (only if HF_TOKEN is not set)")
     mo.hstack([branch, token_box])
     return branch, token_box
@@ -184,26 +184,36 @@ def _(FILES, REPO, StrokeFile, mo):
 
 @app.cell
 def _(mo):
-    run_name = mo.ui.text(value="inpaint_v5", label="run")
-    steps = mo.ui.number(start=10, stop=100_000, value=6000, label="steps")
+    run_name = mo.ui.text(value="inpaint_v6a", label="run")
+    init = mo.ui.text(value="inpaint_v5", label="start from (a run on the checkpoints repo, or sketch.pt)")
+    steps = mo.ui.number(start=10, stop=100_000, value=10_000, label="steps")
     lr_scale = mo.ui.number(start=0.01, stop=1.0, step=0.01, value=0.1, label="learning rate x")
+    image_size = mo.ui.number(start=0, stop=256, value=96, label="Eye: pixels a side (0: none)")
+    image_kept = mo.ui.number(start=-1, stop=768, value=0, label="Eye: strokes kept as tokens (A: 0, B: 256, all: -1)")
     upload_every = mo.ui.number(start=1, stop=120, value=10, label="upload every (minutes)")
     train_button = mo.ui.switch(label="train")
-    mo.vstack([mo.md("**Fine-tune** `sketch.pt` to inpaint (`inpaint.py train`), its learning rates scaled down. Turn the switch on, "
-                     "then run the cell below if it does not start by itself; turn it off when done."),
-               mo.hstack([run_name, steps, lr_scale, upload_every]), train_button])
-    return lr_scale, run_name, steps, train_button, upload_every
+    mo.vstack([mo.md("**Fine-tune** to inpaint (`inpaint.py train`), its learning rates scaled down. v6 starts from `inpaint_v5` "
+                     "and gives it an Eye: pictures of the scene, the strokes kept as tokens too in arm B "
+                     "(`inpaint_v6a`: 0, `inpaint_v6b`: 256). Turn the switch on, then run the cell below if it does not start "
+                     "by itself; turn it off when done."),
+               mo.hstack([run_name, init, steps, lr_scale]), mo.hstack([image_size, image_kept, upload_every]), train_button])
+    return image_kept, image_size, init, lr_scale, run_name, steps, train_button, upload_every
 
 
 @app.cell
-def _(CHECKPOINTS, DATASET, DEVICE, REPO, hf_api, lr_scale, mo, os, run_name, signal, steps, subprocess, sys, time, train_button, upload_every):
+def _(CHECKPOINTS, DATASET, DEVICE, REPO, hf_api, image_kept, image_size, init, lr_scale, mo, os, run_name, signal, steps, subprocess, sys, time, train_button, upload_every):
     mo.stop(not train_button.value)
     _out = f"out/{run_name.value}"
     _k = lr_scale.value
-    _args = [sys.executable, "inpaint.py", "train", "--dataset", DATASET, "--out_dir", _out, "--steps", str(steps.value),
+    _init = "out/release/sketch.pt" if init.value in ("", "sketch.pt") else f"out/{init.value}/best.pt"
+    if not (REPO / _init).exists():
+        hf_api().hf_hub_download(CHECKPOINTS, f"{init.value}/best.pt", local_dir=str(REPO / "out"))
+    _args = [sys.executable, "inpaint.py", "train", "--init", _init, "--dataset", DATASET, "--out_dir", _out, "--steps", str(steps.value),
              "--batch_tokens", "65536", "--pad", "16", "--learning_rate", str(6e-3 * _k), "--embedding_lr", str(6e-3 * _k),
              "--matrix_lr", str(0.04 * _k), "--warmup", "100", "--eval_every", "500", "--sample_every", "1000",
              "--showcase", "cat|bicycle|house", "--keep", "true", "--device", DEVICE]
+    if image_size.value:
+        _args += ["--image_size", str(image_size.value), "--image_kept", str(image_kept.value)]
     if (REPO / _out / "last.pt").exists():
         _args += ["--resume", f"{_out}/last.pt"]
     _api, _log = hf_api(), REPO / _out / "train.log"
@@ -232,6 +242,34 @@ def _(CHECKPOINTS, DATASET, DEVICE, REPO, hf_api, lr_scale, mo, os, run_name, si
     _upload(final=True)
     mo.md(f"run `{run_name.value}` ended with code {_p.returncode}; the last lines of its log:\n\n```\n"
           + "\n".join(_log.read_text(errors="replace").splitlines()[-12:]) + "\n```")
+    return
+
+
+@app.cell
+def _(mo):
+    bench_runs = mo.ui.text(value="inpaint_v5,inpaint_v6a,inpaint_v6b", label="runs to answer the bench")
+    bench_button = mo.ui.switch(label="bench")
+    mo.vstack([mo.md("**Bench** (`tools/eval_gap.py run`): the fixed requests of `gapbench.json` on the data repo, 84 erasures "
+                     "and 20 additions, answered by each run through the pad's own steps with the SigLIP 2 judge; the answers "
+                     "go to the checkpoints repo, under `bench/`."), mo.hstack([bench_runs, bench_button])])
+    return bench_button, bench_runs
+
+
+@app.cell
+def _(CHECKPOINTS, DATA, DEVICE, REPO, bench_button, bench_runs, hf_api, mo, subprocess, sys):
+    mo.stop(not bench_button.value)
+    _api, _done = hf_api(), []
+    _bench = _api.hf_hub_download(DATA, "bench/gapbench.json", repo_type="dataset", local_dir=str(REPO / "out"))
+    for _run in [r.strip() for r in bench_runs.value.split(",") if r.strip()]:
+        _model = REPO / "out" / _run / "best.pt"
+        if not _model.exists():
+            _api.hf_hub_download(CHECKPOINTS, f"{_run}/best.pt", local_dir=str(REPO / "out"))
+        _out = REPO / "out" / f"gapbench_{_run}.pkl"
+        _r = subprocess.run([sys.executable, "tools/eval_gap.py", "run", "--model", str(_model), "--bench", _bench, "--out", str(_out),
+                             "--judge", "google/siglip2-base-patch16-224", "--device", DEVICE], cwd=REPO, capture_output=True, text=True)
+        _api.upload_file(path_or_fileobj=str(_out), path_in_repo=f"bench/{_out.name}", repo_id=CHECKPOINTS)
+        _done.append(f"{_run}: " + (_r.stdout.strip().splitlines() or ["no output"])[-1] + (f" (exit {_r.returncode})" if _r.returncode else ""))
+    mo.md("\n\n".join(_done))
     return
 
 

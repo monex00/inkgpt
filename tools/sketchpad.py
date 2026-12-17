@@ -244,8 +244,10 @@ class Pad(anywidget.AnyWidget):
         # where to draw: the place marked, or the one the erased strokes leave
         hole = np.array(ask["box"], float) if ask.get("box") else around(gone, 4.0) if gone else None
         # a thing added sees only what is around its place: the rest is far, and costs the grid's detail; a part erased
-        # keeps all, since its own drawing is what it has to join (cropped, held-out parts came out no better)
-        kept = near(kept, hole) if ask.get("box") and mark else kept
+        # keeps all, since its own drawing is what it has to join (cropped, held-out parts came out no better); a model
+        # with an Eye sees all of it, and the place close up, in its pictures
+        eye = getattr(getattr(model, "cfg", None), "image_size", 0)
+        kept = near(kept, hole) if ask.get("box") and mark and not eye else kept
         if not kept:  # nothing to keep: the whole drawing, at the size of the place marked
             gone, hole = ([hole], None) if hole is not None else ([], None)
         mid, side = frame(kept + gone + ([hole] if hole is not None else []))

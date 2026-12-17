@@ -76,6 +76,10 @@ class ModelConfig:
     block_size: int = -1
     context_vocab_size: int = -1
     context_block_size: int = -1
+    image_size: int = 0  # the scene seen as pictures (inpaint.py's views), this many pixels a side; 0 for none
+    image_views: int = 2
+    image_grid: float = 0.0125  # the drawings' grid, so a patch and a pen token at one place share their position
+    image_kept: int = -1  # the strokes kept that go in the sequence too: all (-1), none (0), or up to this many tokens near the hole
 
 
 @dataclass
@@ -957,6 +961,41 @@ class Block(nn.Module):
         return x + drop(self.fc_out(F.relu(self.fc(rms_norm(x))).square()))
 
 
+class Eye(nn.Module):
+    # a few views of the scene, two channels each (ink, hole) and each its frame in the drawing (low corner, side):
+    # patches the blocks attend to beside the words, placed with the same waves as the pen
+    def __init__(self, cfg, width=256, layers=4, heads=4):
+        super().__init__()
+        conv = lambda a, b: nn.Conv2d(a, b, 3, 2, 1)
+        self.stem = nn.Sequential(conv(2, 64), nn.GELU(), conv(64, 128), nn.GELU(), conv(128, width))
+        self.pos = nn.Linear(4 * cfg.pen_pos_bands, width, bias=False)
+        self.view = nn.Parameter(torch.zeros(cfg.image_views, 1, width))
+        small = type("Small", (), {"n_embd": width, "n_head": heads})
+        self.attn = nn.ModuleList(Attention(small) for _ in range(layers))
+        self.mlp = nn.ModuleList(nn.Sequential(nn.Linear(width, 4 * width, bias=False), nn.GELU(),
+                                               nn.Linear(4 * width, width, bias=False)) for _ in range(layers))
+        self.out = nn.Linear(width, cfg.n_embd, bias=False)
+        self.cfg, self.size = cfg, cfg.image_views * (2 * cfg.image_size ** 2 + 3)
+
+    def forward(self, flat):
+        cfg, B, V, S = self.cfg, len(flat), self.cfg.image_views, self.cfg.image_size
+        x = self.stem(flat[:, :V * 2 * S * S].reshape(B * V, 2, S, S))
+        n = x.size(-1)
+        frame = flat[:, V * 2 * S * S:].reshape(B, V, 1, 3)
+        at = (torch.arange(n, device=flat.device, dtype=flat.dtype) + 0.5) / n
+        xy = torch.stack(torch.meshgrid(at, at, indexing="ij")[::-1], -1).view(1, 1, n * n, 2)  # x along a row
+        xy = (frame[..., :2] + xy * frame[..., 2:]) / cfg.image_grid
+        k = torch.arange(cfg.pen_pos_bands, device=flat.device)
+        angles = xy[..., None] * (torch.pi / 2 ** (k + 1))
+        x = x.flatten(2).transpose(1, 2).reshape(B, V, n * n, -1) + self.view
+        x = (x + self.pos(torch.cat([angles.sin(), angles.cos()], -1).flatten(-2))).reshape(B, V * n * n, -1)
+        everywhere = torch.ones(1, 1, 1, 1, dtype=torch.bool, device=flat.device)
+        for attn, mlp in zip(self.attn, self.mlp):
+            x = x + attn(rms_norm(x), mask=everywhere)
+            x = x + mlp(rms_norm(x))
+        return rms_norm(self.out(rms_norm(x)))
+
+
 class PenTransformer(nn.Module):
     def __init__(self, cfg: ModelConfig):
         super().__init__()
@@ -974,6 +1013,8 @@ class PenTransformer(nn.Module):
             if cfg.context_dim > told:
                 self.hint_proj = nn.Linear(cfg.context_dim - told, cfg.n_embd, bias=False)
         self.blocks = nn.ModuleList(Block(cfg) for _ in range(cfg.n_layer))
+        if cfg.image_size > 0:
+            self.eye = Eye(cfg)
         self.resid_scale = nn.Parameter(torch.ones(cfg.n_layer))
         self.x0_scale = nn.Parameter(torch.zeros(cfg.n_layer))
         self.head = nn.Linear(cfg.n_embd, cfg.vocab_size, bias=False)
@@ -1026,6 +1067,9 @@ class PenTransformer(nn.Module):
         return c, mask
 
     def encode_context(self, context, source=None):
+        seen = None
+        if self.cfg.image_size > 0:
+            context, seen = context[:, :-self.eye.size], self.eye(context[:, -self.eye.size:])
         c, mask = self.told_vectors(context) if context.is_floating_point() else self.told_bytes(context)
         if self.cfg.n_sources > 0:
             w = torch.zeros(len(context), dtype=torch.long, device=context.device) if source is None else source
@@ -1033,6 +1077,8 @@ class PenTransformer(nn.Module):
                 w = torch.where(torch.rand(w.shape, device=w.device) < self.cfg.source_dropout, 0, w)
             c = torch.cat([rms_norm(self.source_emb(w))[:, None], c], dim=1)
             mask = torch.cat([torch.ones_like(mask[:, :1]), mask], dim=1)
+        if seen is not None:
+            c, mask = torch.cat([c, seen], 1), torch.cat([mask, torch.ones(seen.shape[:2], dtype=torch.bool, device=mask.device)], 1)
         return c, (mask | ~mask.any(-1, keepdim=True))[:, None, None, :]
 
     def logits(self, x, c, ctx_mask, rotary, self_mask=None, caches=None):
