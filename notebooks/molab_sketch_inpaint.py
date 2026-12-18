@@ -120,23 +120,25 @@ def _(REPO, hf_token, mo, urllib, zipfile):
 @app.cell
 def _(mo):
     per = mo.ui.number(start=10, stop=2000, value=400, label="ControlSketch drawings a category, at most")
-    simple = mo.ui.number(start=0.0, stop=0.9, step=0.05, value=0.3, label="share of simple drawings")
+    simple = mo.ui.number(start=0.0, stop=0.9, step=0.05, value=0.8, label="share of simple drawings")
+    quick = mo.ui.number(start=0.0, stop=1.0, step=0.025, value=0.125, label="of them, Quick, Draw! (the rest the model's own)")
     data_button = mo.ui.switch(label="get the drawings")
     mo.vstack([mo.md("**The drawings.** They are fetched from the private data repo if they are there; otherwise they are made, seen by "
                      "SigLIP 2 (`inpaint.py vectors`) and uploaded. Turn the switch on, then run the cell below if it does not start "
-                     "by itself."), mo.hstack([per, simple, data_button])])
-    return data_button, per, simple
+                     "by itself. v7 learns mostly from the model's own drawings, clean and simple, as v3 did: 70% of them, 10% Quick, Draw!, 20% "
+                     "ControlSketch."), mo.hstack([per, simple, quick, data_button])])
+    return data_button, per, quick, simple
 
 
 @app.cell
-def _(DATA, REPO, data_button, hf_api, hf_hub_download, hf_token, mo, per, shutil, simple, subprocess, sys):
+def _(DATA, REPO, data_button, hf_api, hf_hub_download, hf_token, mo, per, quick, shutil, simple, subprocess, sys):
     mo.stop(not data_button.value)
     hf_token()  # a missing token stops here, before the work
     sys.path[:0] = [str(REPO)] if str(REPO) not in sys.path else []
     from strokes import StrokeFile
 
     # the file's name is the source of its drawings: sketch.pt knows controlsketch and quickdraw, and takes selfdraw as no source
-    _sets = [("controlsketch", per.value, 1 - simple.value), ("selfdraw", 150, simple.value * 2 / 3), ("quickdraw", 500, simple.value / 3)]
+    _sets = [("controlsketch", per.value, 1 - simple.value), ("selfdraw", 150, simple.value * (1 - quick.value)), ("quickdraw", 500, simple.value * quick.value)]
     FILES, _spec, _done = [], [], []
     (REPO / "data").mkdir(exist_ok=True)
     for _name, _per, _share in _sets:
@@ -184,17 +186,17 @@ def _(FILES, REPO, StrokeFile, mo):
 
 @app.cell
 def _(mo):
-    run_name = mo.ui.text(value="inpaint_v6a", label="run")
-    init = mo.ui.text(value="inpaint_v5", label="start from (a run on the checkpoints repo, or sketch.pt)")
-    steps = mo.ui.number(start=10, stop=100_000, value=10_000, label="steps")
+    run_name = mo.ui.text(value="inpaint_v7", label="run")
+    init = mo.ui.text(value="inpaint_v6b", label="start from (a run on the checkpoints repo, or sketch.pt)")
+    steps = mo.ui.number(start=10, stop=100_000, value=6_000, label="steps")
     lr_scale = mo.ui.number(start=0.01, stop=1.0, step=0.01, value=0.1, label="learning rate x")
     image_size = mo.ui.number(start=0, stop=256, value=96, label="Eye: pixels a side (0: none)")
-    image_kept = mo.ui.number(start=-1, stop=768, value=0, label="Eye: strokes kept as tokens (A: 0, B: 256, all: -1)")
+    image_kept = mo.ui.number(start=-1, stop=768, value=256, label="Eye: strokes kept as tokens (A: 0, B: 256, all: -1)")
     upload_every = mo.ui.number(start=1, stop=120, value=10, label="upload every (minutes)")
     train_button = mo.ui.switch(label="train")
     mo.vstack([mo.md("**Fine-tune** to inpaint (`inpaint.py train`), its learning rates scaled down. v6 starts from `inpaint_v5` "
                      "and gives it an Eye: pictures of the scene, the strokes kept as tokens too in arm B "
-                     "(`inpaint_v6a`: 0, `inpaint_v6b`: 256). Turn the switch on, then run the cell below if it does not start "
+                     "(`inpaint_v6a`: 0, `inpaint_v6b`: 256). v7 starts from `inpaint_v6b`, its Eye already trained, on the cleaner mix. Turn the switch on, then run the cell below if it does not start "
                      "by itself; turn it off when done."),
                mo.hstack([run_name, init, steps, lr_scale]), mo.hstack([image_size, image_kept, upload_every]), train_button])
     return image_kept, image_size, init, lr_scale, run_name, steps, train_button, upload_every
@@ -247,7 +249,7 @@ def _(CHECKPOINTS, DATASET, DEVICE, REPO, hf_api, image_kept, image_size, init, 
 
 @app.cell
 def _(mo):
-    bench_runs = mo.ui.text(value="inpaint_v5,inpaint_v6a,inpaint_v6b", label="runs to answer the bench")
+    bench_runs = mo.ui.text(value="inpaint_v3,inpaint_v7", label="runs to answer the bench")
     bench_button = mo.ui.switch(label="bench")
     mo.vstack([mo.md("**Bench** (`tools/eval_gap.py run`): the fixed requests of `gapbench.json` on the data repo, 84 erasures "
                      "and 20 additions, answered by each run through the pad's own steps with the SigLIP 2 judge; the answers "
