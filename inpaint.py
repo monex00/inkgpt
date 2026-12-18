@@ -220,17 +220,21 @@ def inpainting(dataset, cfg=None):
 
 
 @torch.no_grad()
-def draws(model, dataset, kept, text, hole=None, temperature=0.6, guidance=2.0, seed=0, source="", mark=True, tries=1):
+def draws(model, dataset, kept, text, hole=None, temperature=0.6, guidance=2.0, seed=0, source="", mark=True, tries=1, start=None):
     # the strokes the model draws behind the mark, after the strokes kept (in the frame of the whole drawing), in the
     # hole (two corners) if it is given, as many times as tries in one batch, each with whether it came to an end;
     # three in four are enough to stop, so one that runs away is not waited for; without the mark it only continues the
-    # drawing, which is all the released model can do
+    # drawing, which is all the released model can do; start: a point where the pen is put down before the model takes
+    # over, so that the first new stroke begins there (a free end a part erased leaves)
     st, device, cfg = dataset.stroke_tok, next(model.parameters()).device, getattr(model, "cfg", P.ModelConfig())
     kept, seen = list(kept), views(list(kept), hole, cfg.image_size) if cfg.image_size else np.zeros(0, np.float32)
     if cfg.image_size:
         kept = kept if cfg.image_kept < 0 else kept_near(st, kept, hole, 2 * cfg.image_kept) if cfg.image_kept and hole is not None else []
     pre = marked(st, kept, [], hole if mark else None) if kept or (mark and hole is not None) else np.full(int(mark), st.WORD, np.int64)
     pre = pre if mark else pre[pre != st.WORD]
+    if start is not None:  # the pen moved to the point and put down, not lifted: the model goes on from there
+        bases = marked_bases(st, kept, [np.asarray(start, float)[None, :2]], hole if mark else None)
+        pre = st.apply_merges(bases[:-1] if bases[-1] == st.UP else bases)
     seq = torch.tensor([[st.BOS, *pre]] * tries, device=device)
     words = lambda c: c[:len(c) - len(seen)] if getattr(dataset, "image_size", 0) else c  # blank pictures off, the scene's on
     told = lambda text: torch.from_numpy(np.r_[words(dataset.encode_text(text)), seen])[None].to(device)
@@ -239,7 +243,8 @@ def draws(model, dataset, kept, text, hole=None, temperature=0.6, guidance=2.0, 
                          source=torch.tensor([P.source_id(dataset, source)] * tries, device=device), guidance=guidance,
                          blank=told(""), generator=torch.Generator(device).manual_seed(seed), enough=tries - tries // 4)
     strokes = lambda tokens: to_strokes(st.decode_word(tokens[tokens < st.PAD]))
-    return [(strokes(np.r_[pre, st.before_end(new)])[len(strokes(pre)):], st.END in new) for new in out[:, seq.shape[1]:].cpu().numpy()]
+    held = len(strokes(pre)) - (start is not None)  # the stroke begun at start is the model's first
+    return [(strokes(np.r_[pre, st.before_end(new)])[held:], st.END in new) for new in out[:, seq.shape[1]:].cpu().numpy()]
 
 
 def filled(strokes, hole, spare=0.02):

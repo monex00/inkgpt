@@ -404,12 +404,14 @@ def _(drawn, mo):
     A part rubbed out is harder to judge: the drawing around it still looks
     like what it is, however clumsy the new strokes. What the eye minds most
     is new ink that floats apart from what is left. So for a part rubbed out
-    the pad makes eight tries, finds the free ends, the places where the
-    eraser cut a stroke, and shows first the try whose strokes reach most of
-    them; a stroke that stops a few pixels short of one is drawn on to it. On
-    84 rubbed-out parts this took the free ends reached from a third to most
-    of them in a drawing alone, and to about half in a full scene. *another*
-    shows the next try, with nothing to wait for.
+    the pad finds the free ends, the places where the eraser cut a stroke,
+    and makes eight tries: four on their own, and four that begin with the pen
+    put down on a free end, so that their first stroke starts there. It shows
+    first the try whose strokes reach most of the free ends, and a stroke that
+    stops a few pixels short of one is drawn on to it. On 84 rubbed-out parts
+    this took the free ends reached from a third to nearly all of them in a
+    drawing alone, and to more than half in a full scene. *another* shows the
+    next try, with nothing to wait for.
 
     Misspelt words are mended first: *buttefly* is taken for *butterfly*.
 

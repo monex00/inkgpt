@@ -24,6 +24,7 @@ TOP = 5  # a try is taken for the words when no more than this many known words 
 ERASE_TRIES = 8  # for a part erased, whose tries differ most in how they join what is left
 JOIN = 0.02  # a free end is reached when new ink comes this close to it (a share of the model's frame)
 STITCH = 0.05  # a new stroke that ends this close to a free end it does not reach is drawn on to it
+STARTS = 2  # of the tries for a part erased, this many free ends each get two that start there, the pen put down on it
 KNOWN = [w.strip() for w in open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "words.txt"), encoding="utf-8") if w.strip()]
 
 JS = """
@@ -225,6 +226,16 @@ def stitched(strokes, free, near=JOIN, reach=STITCH):
     return out
 
 
+def apart(points, n):
+    # up to n of the points, far from one another: the first, then each time the one farthest from those taken
+    if not len(points) or n <= 0:
+        return []
+    taken = [0]
+    while len(taken) < min(n, len(points)):
+        taken.append(int(np.argmax(np.sqrt(((points[:, None] - points[taken][None]) ** 2).sum(-1)).min(1))))
+    return [points[i] for i in taken]
+
+
 def ranked(tries, hole, judged=None, stay=True, free=None):
     # the tries worth showing, best first: of those that came to an end (a few run away in a trail of dashes) and, if
     # they must stay, stayed in the hole, those the judge takes for the words, the closest first; without a judge, those
@@ -302,8 +313,11 @@ class Pad(anywidget.AnyWidget):
         place = None if hole is None else (hole - mid) / side
         free = ends(fit, [(s - mid) / side for s in gone]) if gone and place is not None else None  # where what is left stops
         for k in range(2 if self.judge and words else 1):  # a second batch when the judge takes none of the first
-            tries = draws(model, dataset, fit, words, place, seed=(ask["n"] + 7919 * k) % 2 ** 31, mark=mark,
-                          tries=ERASE_TRIES if free is not None else TRIES, source=source)
+            seed, starts = (ask["n"] + 7919 * k) % 2 ** 31, apart(free, STARTS) if free is not None else []
+            tries = draws(model, dataset, fit, words, place, seed=seed, mark=mark, source=source,
+                          tries=(ERASE_TRIES - 2 * len(starts)) if free is not None else TRIES)
+            for i, at in enumerate(starts):
+                tries += draws(model, dataset, fit, words, place, seed=seed + i + 1, mark=mark, tries=2, source=source, start=at)
             # a thing added is judged alone; a part drawn again, with the drawing around it
             judged = self.judge([t if box or not fit else fit + t for t, _ in tries], words) if self.judge and words else None
             # a thing added may come out larger than its box: it is the thing that matters, and the box says where and how large

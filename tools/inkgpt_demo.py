@@ -29,7 +29,7 @@ ADD = {"a cat": {"hat": None, "butterfly": [360, 170, 430, 230], "sun": [380, 30
                             "ball": [230, 400, 280, 450], "cloud": [120, 40, 240, 100]}}
 # what to rub out: a scene, which of its drawings, and the seed of the cut
 # and the pad's seed: each picked by eye from eight cuts (about half come out well)
-ERASE = [("a cat", "cat", 6, 6), ("an elephant and a house", "elephant", 5, 13), ("an elephant and a house", "house", 2, 18), ("a dog and a tree", "dog", 8, 32)]
+ERASE = [("a cat", "cat", 4, 4), ("an elephant and a house", "elephant", 7, 15), ("an elephant and a house", "house", 8, 24), ("a dog and a tree", "dog", 8, 32)]
 TRIES_OF = ("a cat", "butterfly")  # the request whose four tries are shown
 COMPARE = [["an elephant and a house", "bird"], ["a cat", "butterfly"], ["a cat", "sun"]]  # the pad before against the pad now
 

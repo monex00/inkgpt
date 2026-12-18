@@ -100,6 +100,29 @@ def test_tries_are_drawn_in_one_batch_and_split_from_the_strokes_kept():
     assert np.allclose(got[0][0][0][0][:2], s[2][0], atol=st.grid)
 
 
+def test_a_try_may_begin_with_the_pen_put_down_where_asked():
+    st, s = tok(), house()
+    start = np.array(s[2][0][:2], float)  # the first new stroke drawn from where the pen is put down
+    full = st.apply_merges(marked_bases(st, s[:2], s[2:], around(s[2:])))
+    pre = st.apply_merges(marked_bases(st, s[:2], [start[None]], around(s[2:]))[:-1])
+
+    class Model(torch.nn.Linear):
+        def generate(self, seq, context, most, source, blank, enough, **how):
+            assert seq.shape[1] == len(pre) + 1  # the prompt ends with the pen put down at start, not lifted
+            first = int(np.flatnonzero(full == st.WORD)[-1]) + 1
+            rest = st.apply_merges(marked_bases(st, s[:2], s[2:], around(s[2:])))[first:]
+            body = st.decode_word(rest)  # the strokes to draw, as points; drawn on from the start, without its first hop
+            new = st.apply_merges(st.encode_bases([np.r_[[[*start, 1]], body[1:]]])[0])
+            return torch.cat([seq, torch.tensor([[*new[int(np.flatnonzero(new == st.DOWN)[0]) + 1:], st.END]] * len(seq))], 1)
+
+    class Data:
+        stroke_tok, sources, cfg = st, ("",), P.DataConfig(max_seq_length=512)
+        encode_text = staticmethod(lambda text: np.zeros(4, np.float32))
+    got = inpaint.draws(Model(1, 1), Data, s[:2], "house", around(s[2:]), tries=2, start=start)
+    assert all(end for _, end in got) and len(got[0][0]) == len(s) - 2
+    assert np.allclose(got[0][0][0][0][:2], start, atol=st.grid)  # the model's first stroke is the one begun at start
+
+
 def drawings(path):
     rng = np.random.default_rng(0)
     save_strokes([{"id": f"a/{i}", "label": ("cat", "dog")[i % 2], "strokes": [s + rng.normal(0, 0.01, s.shape) for s in house()]}
