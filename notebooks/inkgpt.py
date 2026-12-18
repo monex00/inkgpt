@@ -28,7 +28,7 @@ with app.setup:
         ROOT = Path.cwd()
     WASM = sys.platform == "emscripten"
     PAPER, INK, NEW = "#f4f0e8", "#383b3e", "#d6336c"  # ink on paper; the one accent is what the model draws
-    WEIGHTS = "https://huggingface.co/monex00/inkgpt/resolve/main/"  # public: hand.npz, inpaint_v5.pt
+    WEIGHTS = "https://huggingface.co/monex00/inkgpt/resolve/main/"  # public: hand.npz, inpaint_v6b.pt
     PAD = "https://molab.marimo.io/github/monex00/inkgpt/blob/sketch-inpaint/notebooks/inkgpt_pad.py"
     # ten of the 1,192 hands, picked for being easy to read; any other is one press of "another hand" away
     HANDS = {"cursive, Sam": "sam", "cursive, large": "ptobv", "cursive, slanted": "a6qej", "cursive, quick": "v9xbz",

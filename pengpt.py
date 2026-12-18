@@ -930,11 +930,13 @@ class Attention(nn.Module):
         self.k_norm = nn.RMSNorm(cfg.n_embd // cfg.n_head)
         self.n_head = cfg.n_head
 
+    def keys(self, source):
+        k, v = (_split_heads(t, self.n_head) for t in self.kv(source).split(source.size(-1), dim=2))
+        return self.k_norm(k), v
+
     def forward(self, x, source=None, rotary=None, mask=None, cache=None):
-        q = _split_heads(self.q(x), self.n_head)
-        k, v = (_split_heads(t, self.n_head)
-                for t in self.kv(x if source is None else source).split(x.size(-1), dim=2))
-        q, k = self.q_norm(q), self.k_norm(k)
+        q = self.q_norm(_split_heads(self.q(x), self.n_head))
+        k, v = source if isinstance(source, tuple) else self.keys(x if source is None else source)  # a tuple: the context's, worked out once
         if rotary is not None:
             q, k = apply_rotary(q, *rotary), apply_rotary(k, *rotary)
         if cache is not None:
@@ -1084,7 +1086,7 @@ class PenTransformer(nn.Module):
     def logits(self, x, c, ctx_mask, rotary, self_mask=None, caches=None):
         x0 = x
         for i, block in enumerate(self.blocks):
-            x = block(self.resid_scale[i] * x + self.x0_scale[i] * x0, c, rotary, ctx_mask,
+            x = block(self.resid_scale[i] * x + self.x0_scale[i] * x0, c[i] if isinstance(c, list) else c, rotary, ctx_mask,
                       self_mask, caches[i] if caches else None)
         return 15 * torch.tanh(self.head(rms_norm(x)) / 15)
 
@@ -1120,6 +1122,7 @@ class PenTransformer(nn.Module):
         caches = [torch.zeros(2, G * B, self.cfg.n_head, n, head_dim, device=dev) for _ in self.blocks]
         cos, sin = rotary_tables(n, head_dim, dev)
         c, ctx_mask = self.encode_context(context, source)
+        c = [block.cross_attn.keys(c) for block in self.blocks]  # the context does not change while drawing: its keys once, not every step
         slots, t = torch.arange(n, device=dev), torch.zeros(1, dtype=torch.long, device=dev)
         pen_xy = torch.zeros(B, 1, 2, dtype=torch.long, device=dev)
         done = torch.zeros(B, dtype=torch.bool, device=dev)

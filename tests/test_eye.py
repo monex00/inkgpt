@@ -106,3 +106,18 @@ def test_tries_with_an_eye_start_from_the_hole_and_see_the_strokes_kept():
     seq, context, blank = seen[0]
     assert len(got) == 2 and seq[0, 1] == st.WORD and (seq[0] == st.WORD).sum() == 2
     assert context.shape == (2, 8 + model.eye.size) and context[0, 8:].sum() > 0 and torch.equal(blank[0, 8:], context[0, 8:])
+
+
+def test_context_keys_worked_out_once_change_nothing():
+    torch.manual_seed(0)
+    st, m = tiny()
+    m.eval()
+    for b in m.blocks:
+        torch.nn.init.normal_(b.cross_attn.proj.weight, std=0.1)
+    idx = torch.randint(0, st.vocab_size, (2, 12)); pen = m.pen_deltas[idx].cumsum(1)
+    rot = P.pen_rotary_tables(torch.arange(12), pen, 16)
+    c, mask = P.rms_norm(torch.randn(2, 5, 32)), torch.ones(2, 1, 1, 5, dtype=torch.bool)
+    with torch.no_grad():
+        a = m.logits(m.embed(idx, pen), c, mask, rot)
+        b = m.logits(m.embed(idx, pen), [blk.cross_attn.keys(c) for blk in m.blocks], mask, rot)
+    assert torch.equal(a, b)

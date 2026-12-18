@@ -33,8 +33,8 @@ with app.setup:
     import urllib.request
     from pathlib import Path
 
-    BRANCH = "sketch-inpaint"
-    MODEL = "inpaint_v5.pt"  # on the public weights repo, monex00/inkgpt
+    BRANCH = "sketch-eye"
+    MODEL = "inpaint_v6b.pt"  # on the public weights repo, monex00/inkgpt
     JUDGE = "google/siglip2-base-patch16-224"
     RELEASE = "https://github.com/greydanus/pengpt/releases/download/models-2026-11-16/"  # the text tower, the hand
 
@@ -77,7 +77,7 @@ def _(mo):
                 _path.parent.mkdir(parents=True, exist_ok=True)
                 urllib.request.urlretrieve(RELEASE + _name, f"{_path}.part")
                 os.replace(f"{_path}.part", _path)
-        _local = REPO / "out" / "inpaint_v5" / "best.pt"  # a checkout that trained it
+        _local = REPO / "out" / "inpaint_v6b" / "best.pt"  # a checkout that trained it
         if _local.exists():
             WEIGHTS = _local
         else:
