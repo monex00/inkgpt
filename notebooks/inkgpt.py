@@ -218,7 +218,7 @@ def _(mo):
 
     Pick a drawing and what to add in the dashed box. The pink strokes are the
     model's. These were drawn in advance, by the same steps the pad takes: the
-    drawing model is 54 MB and wants a real computer. To draw on your own,
+    drawing model is a 230 MB file and wants a real computer. To draw on your own,
     open [the pad on molab]({PAD}): sign in, press *Run*, and draw.
     """)
     return
@@ -262,8 +262,8 @@ def _(mo):
 
     The pale strokes were rubbed out; the pink ones are what the model drew in
     their place, told only what the whole drawing is of. Each was picked from
-    eight cuts of the same drawing: about half come out this well, and the
-    rest are clumsy. Small parts go better than large ones.
+    eight cuts of the same drawing: a third to a half come out this well, and
+    the rest are clumsy. Small parts go better than large ones.
     """)
     return
 
@@ -335,7 +335,8 @@ def _(mo):
     for exactly that part; or a whole second drawing goes into an empty box
     beside the first, or on top of it, like a hat on a cat. It starts from the
     released drawing model, which already knows how to draw, and learns only
-    the new grammar: about twenty minutes on one GPU.
+    the new grammar: about twenty minutes on one GPU, and an hour more for the
+    eyes of the next section.
     """)
     return
 
@@ -343,14 +344,28 @@ def _(mo):
 @app.cell(hide_code=True)
 def _(mo):
     mo.md(r"""
-    ## 3. Small things need a close look
+    ## 3. The model sees the scene, and looks close
 
-    The grid is fine, but it is laid over the whole drawing. A small thing
-    added to a large scene gets only a few squares of it, and comes out as a
-    knot. So before it draws something added, the pad hands the model only the
-    strokes around the box, which makes the box large in the model's eyes.
-    Left, the whole scene; right, only what is near the box. Same model, same
-    seed.
+    The first versions knew the scene only as pen moves: every stroke that
+    stays, read one token after another before the first new move. A full
+    scene is hundreds of tokens, slow to read and close to the most the model
+    can hold.
+
+    This one also looks. A small image network, trained with it, reads two
+    pictures of the scene 96 pixels a side, all of it and the place to draw
+    close up, and turns them into 288 patches, each knowing where it sits in
+    the drawing. At every move the pen can look at those patches beside the
+    words. Only the strokes nearest the gap are still read as moves, for the
+    exact ends the new strokes must join. It redraws as well as before, better
+    on simple drawings, two to five times faster, and a full scene no longer
+    has to fit in its sequence.
+
+    Small things still need a close look. The pen moves on a grid laid over
+    the whole drawing, and a small box gets only a few squares of it. So
+    before it draws something added, the pad hands the model only the strokes
+    around the box, which makes the box large in the model's eyes and on its
+    grid. Left, the pad before: the third model, the whole scene; right, the
+    pad now.
     """)
     return
 
@@ -364,8 +379,8 @@ def _(drawn, mo):
         (a, b), (c, d) = box
         r = max(c - a, d - b) * k
         return ((a + c) / 2 - r, (b + d) / 2 - r, 2 * r, 2 * r)
-    mo.vstack([mo.hstack([_cell(s["strokes"], a["whole"], a["box"], f"{a['word']}, the whole scene"),
-                          _cell(s["strokes"], a["now"], a["box"], f"{a['word']}, a close look")], justify="center", widths="equal")
+    mo.vstack([mo.hstack([_cell(s["strokes"], a["whole"], a["box"], f"{a['word']}, before"),
+                          _cell(s["strokes"], a["now"], a["box"], f"{a['word']}, now")], justify="center", widths="equal")
                for s, a in _pairs])
     return
 
@@ -387,11 +402,14 @@ def _(drawn, mo):
     pass either, the pad says so rather than show a scribble.
 
     A part rubbed out is harder to judge: the drawing around it still looks
-    like what it is, however clumsy the new strokes. On 32 rubbed-out parts no
-    rule for choosing among the tries did better than another, while the best
-    of eight, picked knowing what was there, was clearly better. So the pad
-    lets your eye choose: *another* shows the next try, with nothing to wait
-    for.
+    like what it is, however clumsy the new strokes. What the eye minds most
+    is new ink that floats apart from what is left. So for a part rubbed out
+    the pad makes eight tries, finds the free ends, the places where the
+    eraser cut a stroke, and shows first the try whose strokes reach most of
+    them; a stroke that stops a few pixels short of one is drawn on to it. On
+    84 rubbed-out parts this took the free ends reached from a third to most
+    of them in a drawing alone, and to about half in a full scene. *another*
+    shows the next try, with nothing to wait for.
 
     Misspelt words are mended first: *buttefly* is taken for *butterfly*.
 
@@ -423,33 +441,37 @@ def _(mo):
     rubbed out well, but in their doodle style. The second learned from
     ControlSketch, drawings of a hundred things in the long, loose line of an
     illustrator; it drew those far better, and the simple ones far worse. The
-    one here learned from both at once, each drawing labelled with where it
-    came from, and never two kinds in one scene. Told nothing about style, it
-    follows the drawing it is given.
+    third learned from both at once, each drawing labelled with where it
+    came from, and never two kinds in one scene; told nothing about style, it
+    follows the drawing it is given. The one here is the third with the eyes
+    of section 3, on the same drawings.
 
     How much of the erased part each one drew back, and how little it drew
     besides (higher is better; 60 drawings it never saw in each row, a part
     erased, alone or beside another drawing):
 
-    | drawings | | first | second | this one |
-    |---|---|---|---|---|
-    | illustrator | alone | 0.79 | 0.86 | **0.87** |
-    | illustrator | in a scene | 0.73 | 0.82 | **0.84** |
-    | made by the model | alone | **0.83** | 0.63 | 0.79 |
-    | made by the model | in a scene | **0.72** | 0.46 | 0.71 |
-    | Quick, Draw! | alone | 0.73 | 0.52 | **0.77** |
-    | Quick, Draw! | in a scene | **0.71** | 0.32 | 0.66 |
+    | drawings | | first | second | third | this one |
+    |---|---|---|---|---|---|
+    | illustrator | alone | 0.79 | 0.86 | **0.87** | 0.86 |
+    | illustrator | in a scene | 0.73 | 0.82 | **0.84** | 0.82 |
+    | made by the model | alone | 0.83 | 0.63 | 0.79 | **0.88** |
+    | made by the model | in a scene | 0.72 | 0.46 | 0.71 | **0.80** |
+    | Quick, Draw! | alone | 0.73 | 0.52 | 0.77 | **0.78** |
+    | Quick, Draw! | in a scene | 0.71 | 0.32 | 0.66 | **0.78** |
+
+    Seeing the scene helped most with simple drawings, and in scenes; on the
+    illustrator's drawings it is as good as the third, within the noise of 60
+    drawings.
 
     ## 6. What it does not do yet
 
     Redrawing a large rubbed-out part, a whole head or half a house, goes right
-    about half the time; the judge cannot catch the misses, since the drawing
-    around them still looks like what it is. It knows a few hundred things
-    well and others less: a dog or a crown added
-    to a scene is often refused, and a sun in the illustrator's style comes out
-    as a few dashes. Faces and hands are poor, as they are in the model it
-    started from. The drawing model needs a computer: in the pad on molab a
-    drawing takes a few seconds on a GPU and ten or more without one.
+    a third to half of the time; the judge cannot catch the misses, since the
+    drawing around them still looks like what it is. It knows a few hundred
+    things well and others less, and now and then it refuses a thing added: a
+    second try usually draws it. Faces and hands are poor, as they are in the
+    model it started from. The drawing model needs a computer: in the pad on molab a
+    drawing takes a second or two on a GPU and several without one.
 
     ## Credits
 

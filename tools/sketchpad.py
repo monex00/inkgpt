@@ -21,6 +21,9 @@ TRIES = 4  # drawings made at once for each request, the best one shown
 SIDE = 480  # the pad's side in pixels; a drawing asked from nothing fills 70% of it
 REACH = 1.0  # the strokes the model sees: those within this many sides of the place marked, so a small thing gets the grid's detail
 TOP = 5  # a try is taken for the words when no more than this many known words are closer to it
+ERASE_TRIES = 8  # for a part erased, whose tries differ most in how they join what is left
+JOIN = 0.02  # a free end is reached when new ink comes this close to it (a share of the model's frame)
+STITCH = 0.05  # a new stroke that ends this close to a free end it does not reach is drawn on to it
 KNOWN = [w.strip() for w in open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "words.txt"), encoding="utf-8") if w.strip()]
 
 JS = """
@@ -182,16 +185,59 @@ def fitted(strokes, box, spare=0.1):
     return [np.c_[(np.asarray(s)[:, :2] - mid) * k + to, np.asarray(s)[:, 2:]] for s in strokes]
 
 
-def ranked(tries, hole, judged=None, stay=True):
+def dense(stroke, step):
+    # the points of a stroke, one every step at least
+    q = np.asarray(stroke, float)[:, :2]
+    out = [q[:1]]
+    for a, b in zip(q[:-1], q[1:]):
+        n = max(1, int(np.ceil(np.hypot(*(b - a)) / step)))
+        out.append(a + (b - a) * np.linspace(0, 1, n + 1)[1:, None])
+    return np.concatenate(out)
+
+
+def ends(strokes, gone, near=JOIN):
+    # the free ends a part erased leaves: the ends of the strokes kept where erased ink went on, so where the eraser cut
+    if not len(strokes) or not len(gone):
+        return np.zeros((0, 2))
+    e, g = np.array([p for t in strokes for p in (t[0, :2], t[-1, :2])]), np.concatenate([dense(t, near / 2) for t in gone])
+    return e[np.sqrt(((e[:, None] - g[None]) ** 2).sum(-1)).min(1) < near]
+
+
+def joined(strokes, free, near=JOIN):
+    # the share of the free ends the new strokes reach
+    if not len(free):
+        return 1.0
+    if not strokes:
+        return 0.0
+    p = np.concatenate([dense(t, near / 2) for t in strokes])
+    return float((np.sqrt(((free[:, None] - p[None]) ** 2).sum(-1)).min(1) < near).mean())
+
+
+def stitched(strokes, free, near=JOIN, reach=STITCH):
+    # each free end the new strokes miss by a little is joined to the nearest end of a new stroke: that stroke is drawn on to it
+    out = [np.asarray(t, float)[:, :2].copy() for t in strokes]
+    for f in free:
+        if not out or min(np.sqrt(((dense(t, near / 2) - f) ** 2).sum(1)).min() for t in out) < near:
+            continue
+        gap, i, at = min((np.hypot(*(t[k] - f)), i, k) for i, t in enumerate(out) for k in (0, -1))
+        if gap < reach:
+            out[i] = np.r_[out[i], f[None]] if at == -1 else np.r_[f[None], out[i]]
+    return out
+
+
+def ranked(tries, hole, judged=None, stay=True, free=None):
     # the tries worth showing, best first: of those that came to an end (a few run away in a trail of dashes) and, if
     # they must stay, stayed in the hole, those the judge takes for the words, the closest first; without a judge, those
-    # that fill the hole best first, or the best of the rest if none is fit; none when the judge takes none of them
+    # that fill the hole best first, or the best of the rest if none is fit; none when the judge takes none of them.
+    # With free ends (a part erased), those that reach more of them come first: a drawing that looks right but
+    # floats apart from what is left is what the eye minds most, and the judge does not see it
     fill = lambda t: bool(t[0]) if hole is None else filled(t[0], hole)
     fit = lambda t: bool(t[1] and t[0] and (hole is None or not stay or inside(t[0], hole) >= 0.9))
+    join = (lambda t: 0.0) if free is None else (lambda t: joined(t[0], free))
     if judged is None:
-        order = sorted(tries, key=lambda t: (fit(t), t[1], fill(t)), reverse=True)
+        order = sorted(tries, key=lambda t: (fit(t), t[1], join(t), fill(t)), reverse=True)
         return [t[0] for t in order if fit(t)] or [order[0][0]]
-    good = sorted([(t, j) for t, j in zip(tries, judged) if j[1] and fit(t)], key=lambda g: g[1][0], reverse=True)
+    good = sorted([(t, j) for t, j in zip(tries, judged) if j[1] and fit(t)], key=lambda g: (join(g[0]), g[1][0]), reverse=True)
     return [t[0] for t, _ in good]
 
 
@@ -246,8 +292,7 @@ class Pad(anywidget.AnyWidget):
         # a thing added sees only what is around its place: the rest is far, and costs the grid's detail; a part erased
         # keeps all, since its own drawing is what it has to join (cropped, held-out parts came out no better); a model
         # with an Eye sees all of it, and the place close up, in its pictures
-        eye = getattr(getattr(model, "cfg", None), "image_size", 0)
-        kept = near(kept, hole) if ask.get("box") and mark and not eye else kept
+        kept = near(kept, hole) if ask.get("box") and mark else kept  # a model that sees the scene too: 0 of 40 refused cropped, 7 not
         if not kept:  # nothing to keep: the whole drawing, at the size of the place marked
             gone, hole = ([hole], None) if hole is not None else ([], None)
         mid, side = frame(kept + gone + ([hole] if hole is not None else []))
@@ -255,13 +300,16 @@ class Pad(anywidget.AnyWidget):
         plain = [s[sorted(corners(s, 2 * side / 255))] for s in kept]
         fit, words, box = [(s - mid) / side for s in plain], ask["words"].strip(), bool(ask.get("box"))
         place = None if hole is None else (hole - mid) / side
+        free = ends(fit, [(s - mid) / side for s in gone]) if gone and place is not None else None  # where what is left stops
         for k in range(2 if self.judge and words else 1):  # a second batch when the judge takes none of the first
-            tries = draws(model, dataset, fit, words, place, seed=(ask["n"] + 7919 * k) % 2 ** 31, mark=mark, tries=TRIES, source=source)
+            tries = draws(model, dataset, fit, words, place, seed=(ask["n"] + 7919 * k) % 2 ** 31, mark=mark,
+                          tries=ERASE_TRIES if free is not None else TRIES, source=source)
             # a thing added is judged alone; a part drawn again, with the drawing around it
             judged = self.judge([t if box or not fit else fit + t for t, _ in tries], words) if self.judge and words else None
             # a thing added may come out larger than its box: it is the thing that matters, and the box says where and how large
-            good = ranked(tries, place, judged, stay=not box)
+            good = ranked(tries, place, judged, stay=not box, free=free)
             if good:
                 break
         good = [fitted(t, place) if t and box and place is not None else t for t in good]
+        good = [stitched(t, free) if free is not None and len(free) else t for t in good]
         return [[s[:, :2] * side + mid for s in t if len(s) > 1] for t in good]

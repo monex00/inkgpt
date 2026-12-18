@@ -59,7 +59,7 @@ def _(mo):
 
     The first run fetches the code and about 2 GB of weights: a few minutes.
     With a GPU (molab's *specs* button, if your account has one) a drawing
-    takes a second or two; without one, about ten.
+    takes a second or two; without one, several.
     """)
     return
 

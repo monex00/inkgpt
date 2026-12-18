@@ -19,7 +19,7 @@ def test_the_pad_hands_the_model_its_frame_and_puts_the_answer_back_on_the_pad(m
     pad = sketchpad.Pad({"m": (None, None, True), "styled": (None, None, True, "controlsketch")})
     kept, gone = [[[100, 200], [150, 200], [200, 200]]], [[[100, 300], [200, 300]]]
     pad.ask = {"n": 1, "model": "m", "words": " cat ", "kept": kept, "gone": gone}
-    assert seen["text"] == "cat" and seen["mark"] is True and seen["tries"] == 4 and seen["source"] == ""
+    assert seen["text"] == "cat" and seen["mark"] is True and seen["tries"] == sketchpad.ERASE_TRIES and seen["source"] == ""
     assert np.allclose(seen["kept"][0], [[-0.463, -0.481], [0.463, -0.481]], atol=1e-3)  # a straight line keeps its ends
     assert np.allclose(seen["hole"], [[-0.5, 0.407], [0.5, 0.481]], atol=1e-3)  # what was erased is where to draw, in the frame
     assert pad.answer["strokes"] == [[[150, 252], [204, 306]]]  # the try that came to an end
@@ -30,9 +30,6 @@ def test_the_pad_hands_the_model_its_frame_and_puts_the_answer_back_on_the_pad(m
     assert seen["hole"] is None and pad.answer["strokes"] == [[[50, 25], [100, 75]]]
     pad.ask = {"n": 5, "model": "styled", "words": "buttefly", "kept": kept, "gone": gone}
     assert seen["source"] == "controlsketch" and seen["text"] == "butterfly" and "taken for" in pad.answer["note"]
-    pad.by_name["eye"] = (type("Seeing", (), {"cfg": type("Cfg", (), {"image_size": 96})}), None, True)
-    pad.ask = {"n": 6, "model": "eye", "words": "hat", "kept": kept + gone, "gone": [], "box": [[100, 100], [200, 150]]}
-    assert len(seen["kept"]) == 2  # a model that sees the scene is not cropped to the place
     pad.ask = {"n": 4, "model": "absent", "words": "", "kept": [], "gone": []}
     assert pad.answer["strokes"] == [] and "KeyError" in pad.answer["note"]
 
@@ -103,3 +100,18 @@ def test_the_other_tries_worth_showing_come_in_order_for_another():
     hole, out = [[0, 0], [1, 1]], [np.array([[0.5, 0.5], [3.0, 3.0]])]
     assert sketchpad.ranked([(out, True), (a, True)], hole) == [a]  # without a judge, only those that stay in the hole
     assert sketchpad.ranked([(out, True)], hole) == [out]  # or the best there is
+
+
+def test_a_part_erased_is_redrawn_from_where_what_is_left_stops():
+    kept = [np.array([[0.0, 0.0], [0.4, 0.0]]), np.array([[0.6, 0.0], [1.0, 0.0]]), np.array([[0.0, 0.9], [1.0, 0.9]])]
+    hole = np.array([[0.4, -0.1], [0.6, 0.1]])
+    free = sketchpad.ends(kept, [np.array([[0.4, 0.0], [0.5, 0.0], [0.6, 0.0]])])
+    assert np.allclose(sorted(free.tolist()), [[0.4, 0.0], [0.6, 0.0]])  # where the erased stroke went on; not the line below
+    bridge, apart = [np.array([[0.4, 0.0], [0.5, 0.05], [0.6, 0.0]])], [np.array([[0.45, 0.2], [0.55, 0.2]])]
+    assert sketchpad.joined(bridge, free) == 1.0 and sketchpad.joined(apart, free) == 0.0
+    tries = [(apart, True), (bridge, True)]
+    assert sketchpad.ranked(tries, hole, judged=[(0.9, True), (0.1, True)], free=free)[0] is bridge  # joined first, though judged worse
+    short = [np.array([[0.43, 0.01], [0.5, 0.05], [0.57, 0.01]])]  # a little short of both ends
+    sewn = sketchpad.stitched(short, free)
+    assert sketchpad.joined(sewn, free) == 1.0 and np.allclose(sewn[0][1:-1], short[0])
+    assert sketchpad.stitched(apart, free)[0].tolist() == apart[0].tolist()  # too far to sew: left as drawn

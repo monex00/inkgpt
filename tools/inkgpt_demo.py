@@ -1,10 +1,10 @@
 """The drawings of the light notebook (notebooks/inkgpt.py), made in advance by the pad's own steps: things added in a box
-and parts rubbed out, on the scenes of notebooks/public/scenes.json, with the pad as it is (a close look, SigLIP 2 as a
-judge, things fitted into their box) and, for things added, the pad before those steps (the whole scene, the try that
-fills the box best). Written to notebooks/public/drawn.json.
+and parts rubbed out, on the scenes of notebooks/public/scenes.json, with the pad as it is (a model that sees the scene,
+SigLIP 2 as a judge, things fitted into their box) and, for things added, the pad before (--before: a model that reads the
+scene only as pen moves, the whole of it, the try that fills the box best). Written to notebooks/public/drawn.json.
 
-    python tools/inkgpt_demo.py --checkpoint out/inpaint_v5/best.pt            # needs SigLIP 2 base (1.5 GB) for the judge
-    python tools/inkgpt_demo.py --checkpoint out/inpaint_v5/best.pt --no_judge  # a quick look, without it
+    python tools/inkgpt_demo.py                # needs SigLIP 2 base (1.5 GB) for the judge
+    python tools/inkgpt_demo.py --no_judge     # a quick look, without it
 """
 import argparse
 import json
@@ -29,9 +29,9 @@ ADD = {"a cat": {"hat": None, "butterfly": [360, 170, 430, 230], "sun": [380, 30
                             "ball": [230, 400, 280, 450], "cloud": [120, 40, 240, 100]}}
 # what to rub out: a scene, which of its drawings, and the seed of the cut
 # and the pad's seed: each picked by eye from eight cuts (about half come out well)
-ERASE = [("a cat", "cat", 7, 7), ("an elephant and a house", "elephant", 5, 13), ("an elephant and a house", "house", 2, 18), ("a dog and a tree", "dog", 5, 29)]
+ERASE = [("a cat", "cat", 6, 6), ("an elephant and a house", "elephant", 5, 13), ("an elephant and a house", "house", 2, 18), ("a dog and a tree", "dog", 8, 32)]
 TRIES_OF = ("a cat", "butterfly")  # the request whose four tries are shown
-COMPARE = [["an elephant and a house", "bird"], ["a dog and a tree", "butterfly"], ["a cat", "sun"]]  # the whole scene against a close look
+COMPARE = [["an elephant and a house", "bird"], ["a cat", "butterfly"], ["a cat", "sun"]]  # the pad before against the pad now
 
 
 def hat_box(strokes):
@@ -44,7 +44,8 @@ def hat_box(strokes):
 
 def main(argv=None):
     a = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    a.add_argument("--checkpoint", default="out/inpaint_v5/best.pt")
+    a.add_argument("--checkpoint", default="out/inpaint_v6b/best.pt")
+    a.add_argument("--before", default="out/inpaint_v5/best.pt")
     a.add_argument("--text_tower", default="out/release/siglip-text.npz")
     a.add_argument("--judge", default="google/siglip2-base-patch16-224")
     a.add_argument("--no_judge", action="store_true")
@@ -56,7 +57,8 @@ def main(argv=None):
     model, ds, _, _ = P.load_for_sampling(args.checkpoint, "cpu")
     judge = None if args.no_judge else S.Judge(encoder=vectors.Siglip(args.judge))
     scenes = json.load(open(args.scenes))
-    now, before = S.Pad({"m": (model.eval(), ds, True)}, judge=judge), S.Pad({"m": (model, ds, True)})
+    old_model, old_ds, _, _ = P.load_for_sampling(args.before, "cpu")
+    now, before = S.Pad({"m": (model.eval(), ds, True)}, judge=judge), S.Pad({"m": (old_model.eval(), old_ds, True)})
     near, ranked, draws, seen = S.near, S.ranked, S.draws, {}
 
     def ask(pad, n, words, kept, gone=(), box=None, old=False):
@@ -80,6 +82,8 @@ def main(argv=None):
             box = hat_box([np.array(s) for s in sc["strokes"][first[1]:first[2]]]) if box is None else [box[:2], box[2:]]
             S.draws = keep
             new, note = ask(now, n, word, sc["strokes"], box=box)
+            if not new:  # refused: asked once more, as a press of "try again" on the pad would
+                new, note = ask(now, n + 1000, word, sc["strokes"], box=box)
             S.draws = draws
             if (sc["name"], word) == TRIES_OF:
                 tries = [[np.asarray(s)[:, :2] for s in t] for t, _ in seen["tries"]]
@@ -104,7 +108,7 @@ def main(argv=None):
                               "gone": [np.round(s, 1).tolist() for s in gone], "now": new, "note": note})
         print(name, word, "erased |", note, flush=True)
     out["compare"] = COMPARE
-    out["user_test"] = {"known": len(S.KNOWN), "requests": 40, "refused": 1}  # out/scripts/user_test2.py, 2026-12-15
+    out["user_test"] = {"known": len(S.KNOWN), "requests": 40, "refused": 0}  # out/scripts/user_test_v6b_crop.py, 2026-12-18
     json.dump(out, open(args.out, "w"), separators=(",", ":"))
     print(f"wrote {args.out}, {os.path.getsize(args.out):,} bytes")
 
